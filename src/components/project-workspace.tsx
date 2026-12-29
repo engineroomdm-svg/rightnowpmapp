@@ -38,7 +38,7 @@ export function ProjectWorkspace({
   const params = useSearchParams();
   const view = params.get("view") === "board" ? "board" : "list";
   const [restoring, startRestore] = useTransition();
-  const { tasks, change, openTaskId, open, close, update, remove } = useTaskChanges(savedTasks);
+  const { tasks, change, openTaskId, open, close, update, assign, remove } = useTaskChanges(savedTasks);
 
   const add = async (title: string, status: Status = "todo") => {
     const result = await createTask({ projectId: project.id, title, status });
@@ -108,6 +108,7 @@ export function ProjectWorkspace({
         members={members}
         onClose={close}
         onUpdate={update}
+        onAssign={assign}
         onDelete={remove}
       />
     </div>

@@ -111,9 +111,9 @@ After changing an environment variable, redeploy for it to take effect.
 
 | Event | Recipients |
 | --- | --- |
-| Task assigned | The new assignee |
-| Status changed | The assignee and the person who created the task |
-| Comment added | The assignee, the creator, and everyone who commented before |
+| Task assigned | Each person added to the task |
+| Status changed | Everyone assigned and the person who created the task |
+| Comment added | Everyone assigned, the creator, and everyone who commented before |
 
 The person who made the change is never notified. Each person can turn off emails under **Settings**; notifications in the app stay on. Emails are sent once, right after the change is saved. If Resend fails, the error is in the Vercel logs and the email isn't retried, but the notification in the app is always there.
 

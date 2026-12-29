@@ -1,13 +1,13 @@
 import "server-only";
 import { and, asc, count, eq, inArray, isNotNull, isNull, max, ne, sql } from "drizzle-orm";
 import { getDb, type Db } from "@/db";
-import { attachments, comments, projects, subtasks, tasks } from "@/db/schema";
+import { attachments, comments, projects, subtasks, taskAssignees, tasks } from "@/db/schema";
 import type { Priority, Status } from "@/lib/constants";
 import type { Member, MyTaskItem, TaskDetail, TaskItem } from "@/lib/types";
 import type { OrgContext } from "../auth";
 import { AppError, NotFoundError } from "../errors";
 import { getMembers } from "../members";
-import { insertNotifications, type NewNotification, type NotificationRow } from "./notifications";
+import { insertNotifications, type NotificationRow } from "./notifications";
 
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type TaskRow = typeof tasks.$inferSelect;
@@ -18,7 +18,6 @@ export type TaskPatch = Partial<{
   status: Status;
   priority: Priority;
   dueDate: string | null;
-  assigneeId: string | null;
 }>;
 
 const POSITION_GAP = 1024;
@@ -30,16 +29,48 @@ const owned = (ctx: OrgContext, taskId: string) =>
 const nameOf = (members: Member[], userId: string) =>
   members.find((m) => m.id === userId)?.name ?? "A teammate";
 
-function assertAssignable(members: Member[], assigneeId: string | null | undefined) {
-  if (assigneeId && !members.some((m) => m.id === assigneeId)) {
+function assertAssignable(members: Member[], userIds: string[]) {
+  if (!userIds.every((id) => members.some((m) => m.id === id))) {
     throw new AppError("That person isn't a member of this team.");
   }
 }
 
 /** People following a task, limited to those still in the team. */
-function followers(members: Member[], ids: (string | null)[]) {
-  return [...new Set(ids)].filter(
-    (id): id is string => id !== null && members.some((m) => m.id === id),
+function followers(members: Member[], ids: string[]) {
+  return [...new Set(ids)].filter((id) => members.some((m) => m.id === id));
+}
+
+async function assigneesOf(tx: Tx, taskId: string): Promise<string[]> {
+  const rows = await tx
+    .select({ userId: taskAssignees.userId })
+    .from(taskAssignees)
+    .where(eq(taskAssignees.taskId, taskId));
+  return rows.map((row) => row.userId);
+}
+
+/** Adds people to a task and tells the ones who weren't on it yet. */
+async function assign(
+  tx: Tx,
+  ctx: OrgContext,
+  members: Member[],
+  taskId: string,
+  userIds: string[],
+): Promise<NotificationRow[]> {
+  if (!userIds.length) return [];
+  const added = await tx
+    .insert(taskAssignees)
+    .values(userIds.map((userId) => ({ orgId: ctx.orgId, taskId, userId })))
+    .onConflictDoNothing()
+    .returning();
+  return insertNotifications(
+    tx,
+    ctx,
+    added.map(({ userId }) => ({
+      recipientId: userId,
+      type: "task_assigned",
+      taskId,
+      data: { actorName: nameOf(members, ctx.userId) },
+    })),
   );
 }
 
@@ -73,29 +104,37 @@ async function endOfColumn(tx: Tx, projectId: string, status: Status) {
   return (row.value ?? 0) + POSITION_GAP;
 }
 
-function statusChange(
-  members: Member[],
+async function notifyStatusChange(
+  tx: Tx,
   ctx: OrgContext,
+  members: Member[],
   before: TaskRow,
   toStatus: Status,
-  skip: string | null = null,
-): NewNotification[] {
+): Promise<NotificationRow[]> {
   if (before.status === toStatus) return [];
-  return followers(members, [before.assigneeId, before.createdBy])
-    .filter((id) => id !== skip)
-    .map((recipientId) => ({
+  const recipients = followers(members, [...(await assigneesOf(tx, before.id)), before.createdBy]);
+  return insertNotifications(
+    tx,
+    ctx,
+    recipients.map((recipientId) => ({
       recipientId,
-      type: "status_changed" as const,
+      type: "status_changed",
       taskId: before.id,
       data: { actorName: nameOf(members, ctx.userId), fromStatus: before.status, toStatus },
-    }));
+    })),
+  );
 }
 
 async function toItems(rows: TaskRow[]): Promise<TaskItem[]> {
   if (!rows.length) return [];
   const db = getDb();
   const ids = rows.map((row) => row.id);
-  const [subtaskCounts, commentCounts, attachmentCounts] = await Promise.all([
+  const [assignees, subtaskCounts, commentCounts, attachmentCounts] = await Promise.all([
+    db
+      .select({ taskId: taskAssignees.taskId, userId: taskAssignees.userId })
+      .from(taskAssignees)
+      .where(inArray(taskAssignees.taskId, ids))
+      .orderBy(asc(taskAssignees.createdAt), asc(taskAssignees.userId)),
     db
       .select({
         taskId: subtasks.taskId,
@@ -116,6 +155,7 @@ async function toItems(rows: TaskRow[]): Promise<TaskItem[]> {
       .where(and(inArray(attachments.taskId, ids), isNotNull(attachments.uploadedAt)))
       .groupBy(attachments.taskId),
   ]);
+  const assigneesBy = Map.groupBy(assignees, (a) => a.taskId);
   const subtasksBy = new Map(subtaskCounts.map((c) => [c.taskId, c]));
   const commentsBy = new Map(commentCounts.map((c) => [c.taskId, c.total]));
   const attachmentsBy = new Map(attachmentCounts.map((c) => [c.taskId, c.total]));
@@ -127,7 +167,7 @@ async function toItems(rows: TaskRow[]): Promise<TaskItem[]> {
     status: row.status,
     priority: row.priority,
     dueDate: row.dueDate,
-    assigneeId: row.assigneeId,
+    assigneeIds: assigneesBy.get(row.id)?.map((a) => a.userId) ?? [],
     position: row.position,
     subtaskTotal: subtasksBy.get(row.id)?.total ?? 0,
     subtaskDone: subtasksBy.get(row.id)?.done ?? 0,
@@ -151,10 +191,13 @@ export async function listMyTasks(ctx: OrgContext): Promise<MyTaskItem[]> {
     .select({ task: tasks, projectName: projects.name, projectColor: projects.color })
     .from(tasks)
     .innerJoin(projects, eq(projects.id, tasks.projectId))
+    .innerJoin(
+      taskAssignees,
+      and(eq(taskAssignees.taskId, tasks.id), eq(taskAssignees.userId, ctx.userId)),
+    )
     .where(
       and(
         eq(tasks.orgId, ctx.orgId),
-        eq(tasks.assigneeId, ctx.userId),
         ne(tasks.status, "done"),
         isNull(projects.archivedAt),
       ),
@@ -217,10 +260,15 @@ export async function getTaskDetail(ctx: OrgContext, taskId: string): Promise<Ta
 
 export async function createTask(
   ctx: OrgContext,
-  input: { projectId: string; title: string; status: Status; assigneeId?: string | null },
+  { assigneeIds = [], ...input }: {
+    projectId: string;
+    title: string;
+    status: Status;
+    assigneeIds?: string[];
+  },
 ): Promise<{ taskId: string; notifications: NotificationRow[] }> {
-  const members = input.assigneeId ? await getMembers(ctx.orgId) : [];
-  assertAssignable(members, input.assigneeId);
+  const members = assigneeIds.length ? await getMembers(ctx.orgId) : [];
+  assertAssignable(members, assigneeIds);
   return getDb().transaction(async (tx) => {
     await lockProject(tx, ctx, input.projectId);
     const [task] = await tx
@@ -232,21 +280,7 @@ export async function createTask(
         position: await endOfColumn(tx, input.projectId, input.status),
       })
       .returning();
-    const notifications = await insertNotifications(
-      tx,
-      ctx,
-      task.assigneeId
-        ? [
-            {
-              recipientId: task.assigneeId,
-              type: "task_assigned",
-              taskId: task.id,
-              data: { actorName: nameOf(members, ctx.userId) },
-            },
-          ]
-        : [],
-    );
-    return { taskId: task.id, notifications };
+    return { taskId: task.id, notifications: await assign(tx, ctx, members, task.id, assigneeIds) };
   });
 }
 
@@ -256,15 +290,11 @@ export async function updateTask(
   patch: TaskPatch,
 ): Promise<NotificationRow[]> {
   const { projectId } = await findTask(ctx, taskId);
-  const notifies = patch.status !== undefined || patch.assigneeId !== undefined;
-  const members = notifies ? await getMembers(ctx.orgId) : [];
+  const members = patch.status ? await getMembers(ctx.orgId) : [];
 
   return getDb().transaction(async (tx) => {
     if (patch.status) await lockProject(tx, ctx, projectId);
     const before = await lockTask(tx, ctx, taskId);
-    const reassigned = patch.assigneeId !== undefined && patch.assigneeId !== before.assigneeId;
-    if (reassigned) assertAssignable(members, patch.assigneeId);
-
     const movesColumn = patch.status !== undefined && patch.status !== before.status;
     await tx
       .update(tasks)
@@ -274,19 +304,30 @@ export async function updateTask(
       })
       .where(owned(ctx, taskId));
 
-    const items: NewNotification[] = [];
-    const newAssignee = reassigned ? (patch.assigneeId ?? null) : null;
-    if (newAssignee) {
-      items.push({
-        recipientId: newAssignee,
-        type: "task_assigned",
-        taskId,
-        data: { actorName: nameOf(members, ctx.userId) },
-      });
-    }
-    if (patch.status) items.push(...statusChange(members, ctx, before, patch.status, newAssignee));
-    return insertNotifications(tx, ctx, items);
+    return patch.status ? notifyStatusChange(tx, ctx, members, before, patch.status) : [];
   });
+}
+
+/**
+ * Adds or removes one person. It never replaces the whole list, so two people
+ * changing it at the same moment can't undo each other.
+ */
+export async function setAssigned(
+  ctx: OrgContext,
+  taskId: string,
+  userId: string,
+  assigned: boolean,
+): Promise<NotificationRow[]> {
+  await findTask(ctx, taskId);
+  if (!assigned) {
+    await getDb()
+      .delete(taskAssignees)
+      .where(and(eq(taskAssignees.taskId, taskId), eq(taskAssignees.userId, userId)));
+    return [];
+  }
+  const members = await getMembers(ctx.orgId);
+  assertAssignable(members, [userId]);
+  return getDb().transaction((tx) => assign(tx, ctx, members, taskId, [userId]));
 }
 
 /** Moves a card to `status`, directly below `afterTaskId` (or to the top when null). */
@@ -333,7 +374,7 @@ export async function moveTask(
     }
 
     await tx.update(tasks).set({ status, position }).where(owned(ctx, taskId));
-    return insertNotifications(tx, ctx, statusChange(members, ctx, before, status));
+    return notifyStatusChange(tx, ctx, members, before, status);
   });
 }
 
@@ -383,11 +424,12 @@ export async function addComment(
       .from(comments)
       .where(eq(comments.taskId, taskId));
     await tx.insert(comments).values({ orgId: ctx.orgId, taskId, authorId: ctx.userId, body });
+    const assigneeIds = await assigneesOf(tx, taskId);
     const excerpt = body.length > 200 ? `${body.slice(0, 199)}…` : body;
     return insertNotifications(
       tx,
       ctx,
-      followers(members, [task.assigneeId, task.createdBy, ...earlier.map((c) => c.authorId)]).map(
+      followers(members, [...assigneeIds, task.createdBy, ...earlier.map((c) => c.authorId)]).map(
         (recipientId) => ({
           recipientId,
           type: "comment_added",

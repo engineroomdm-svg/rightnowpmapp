@@ -27,7 +27,7 @@ import { useId, useState } from "react";
 import { STATUS_LABELS, STATUSES, type Status } from "@/lib/constants";
 import type { Member, TaskItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import { MemberAvatar } from "./member-avatar";
+import { AssigneeAvatars, assigneeNames } from "./assignees";
 import { QuickAdd } from "./quick-add";
 import { DueDate, PriorityLabel, StatusLabel } from "./task-fields";
 import { TaskCounts } from "./task-list";
@@ -245,7 +245,6 @@ function CardBody({
   onOpen?: (taskId: string) => void;
   className?: string;
 }) {
-  const assignee = members.find((m) => m.id === task.assigneeId);
   return (
     <div className={cn("rounded-md border bg-card p-3 text-sm hover:border-ring/60", className)}>
       <button
@@ -262,10 +261,10 @@ function CardBody({
         <PriorityLabel priority={task.priority} />
         {task.dueDate && <DueDate date={task.dueDate} status={task.status} />}
         <TaskCounts task={task} />
-        {task.assigneeId && (
+        {task.assigneeIds.length > 0 && (
           <span className="ml-auto">
-            <MemberAvatar member={assignee} />
-            <span className="sr-only">Assigned to {assignee?.name ?? "a former member"}</span>
+            <AssigneeAvatars ids={task.assigneeIds} members={members} />
+            <span className="sr-only">Assigned to {assigneeNames(task.assigneeIds, members)}</span>
           </span>
         )}
       </div>

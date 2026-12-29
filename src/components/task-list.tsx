@@ -5,11 +5,11 @@ import { useMemo, useState } from "react";
 import { PRIORITIES, STATUSES } from "@/lib/constants";
 import type { Member, TaskItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import { MemberAvatar } from "./member-avatar";
+import { AssigneeAvatars, assigneeLabel, assigneeNames } from "./assignees";
 import { DueDate, PriorityLabel, StatusLabel } from "./task-fields";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
 
-type SortKey = "title" | "status" | "priority" | "dueDate" | "assignee";
+type SortKey = "title" | "status" | "priority" | "dueDate" | "assignees";
 type Sort = { key: SortKey; descending: boolean } | null;
 
 const COLUMNS: { key: SortKey; label: string; className?: string }[] = [
@@ -17,11 +17,11 @@ const COLUMNS: { key: SortKey; label: string; className?: string }[] = [
   { key: "status", label: "Status", className: "w-36" },
   { key: "priority", label: "Priority", className: "hidden w-28 sm:table-cell" },
   { key: "dueDate", label: "Due", className: "hidden w-28 sm:table-cell" },
-  { key: "assignee", label: "Assignee", className: "hidden w-44 lg:table-cell" },
+  { key: "assignees", label: "Assignees", className: "hidden w-44 lg:table-cell" },
 ];
 
 /** Null sorts last in both directions. */
-function sortValue(task: TaskItem, key: SortKey, names: Map<string, string>) {
+function sortValue(task: TaskItem, key: SortKey, members: Member[]) {
   switch (key) {
     case "title":
       return task.title.toLowerCase();
@@ -31,19 +31,18 @@ function sortValue(task: TaskItem, key: SortKey, names: Map<string, string>) {
       return PRIORITIES.indexOf(task.priority);
     case "dueDate":
       return task.dueDate;
-    case "assignee":
-      return task.assigneeId ? (names.get(task.assigneeId) ?? "").toLowerCase() : null;
+    case "assignees":
+      return assigneeNames(task.assigneeIds, members).toLowerCase() || null;
   }
 }
 
 function sortTasks(tasks: TaskItem[], sort: Sort, members: Member[]) {
-  const names = new Map(members.map((m) => [m.id, m.name]));
   const boardOrder = (a: TaskItem, b: TaskItem) =>
     STATUSES.indexOf(a.status) - STATUSES.indexOf(b.status) || a.position - b.position;
   return tasks.toSorted((a, b) => {
     if (!sort) return boardOrder(a, b);
-    const x = sortValue(a, sort.key, names);
-    const y = sortValue(b, sort.key, names);
+    const x = sortValue(a, sort.key, members);
+    const y = sortValue(b, sort.key, members);
     if (x === y) return boardOrder(a, b);
     if (x === null) return 1;
     if (y === null) return -1;
@@ -64,7 +63,6 @@ export function TaskList({
 }) {
   const [sort, setSort] = useState<Sort>(null);
   const sorted = useMemo(() => sortTasks(tasks, sort, members), [tasks, sort, members]);
-  const byId = useMemo(() => new Map(members.map((m) => [m.id, m])), [members]);
 
   // Ascending, then descending, then back to board order.
   const toggle = (key: SortKey) =>
@@ -104,7 +102,7 @@ export function TaskList({
       </TableHeader>
       <TableBody>
         {sorted.map((task) => {
-          const assignee = task.assigneeId ? byId.get(task.assigneeId) : undefined;
+          const names = assigneeNames(task.assigneeIds, members);
           return (
             <TableRow key={task.id} className="cursor-pointer" onClick={() => onOpen(task.id)}>
               <TableCell className="h-11">
@@ -135,10 +133,12 @@ export function TaskList({
                 {task.dueDate && <DueDate date={task.dueDate} status={task.status} />}
               </TableCell>
               <TableCell className="hidden lg:table-cell">
-                {task.assigneeId && (
+                {names && (
                   <span className="flex items-center gap-2">
-                    <MemberAvatar member={assignee} />
-                    <span className="truncate">{assignee?.name ?? "Former member"}</span>
+                    <AssigneeAvatars ids={task.assigneeIds} members={members} />
+                    <span className="truncate" title={names}>
+                      {assigneeLabel(task.assigneeIds, members)}
+                    </span>
                   </span>
                 )}
               </TableCell>

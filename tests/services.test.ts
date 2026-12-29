@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import { eq } from "drizzle-orm";
 import { NextRequest } from "next/server";
@@ -55,7 +56,7 @@ const zed = { userId: "zed", orgId: "org_b" };
 let projectId: string;
 
 const add = async (title: string, status: Status = "todo", assigneeId?: string) =>
-  (await tasks.createTask(ana, { projectId, title, status, assigneeId })).taskId;
+  (await tasks.createTask(ana, { projectId, title, status, assigneeIds: assigneeId ? [assigneeId] : [] })).taskId;
 const column = async (status: Status) =>
   (await tasks.listTasks(ana, projectId)).filter((t) => t.status === status).map((t) => t.title);
 const recipients = (rows: { recipientId: string; type: string }[]) =>
@@ -90,6 +91,8 @@ describe("team isolation", () => {
       () => tasks.createTask(zed, { projectId, title: "x", status: "todo" }),
       () => tasks.updateTask(zed, taskId, { title: "x" }),
       () => tasks.moveTask(zed, taskId, "done", null),
+      () => tasks.setAssigned(zed, taskId, "zed", true),
+      () => tasks.setAssigned(zed, taskId, "ana", false),
       () => tasks.addSubtask(zed, taskId, "x"),
       () => tasks.updateSubtask(zed, subtasks[0].id, { completed: true }),
       () => tasks.deleteSubtask(zed, subtasks[0].id),
@@ -105,20 +108,30 @@ describe("team isolation", () => {
   it("only assigns tasks to members of the team", async () => {
     await expect(add("T", "todo", "zed")).rejects.toThrow("isn't a member");
     const taskId = await add("T");
-    await expect(tasks.updateTask(ana, taskId, { assigneeId: "zed" })).rejects.toThrow("isn't a member");
+    await expect(tasks.setAssigned(ana, taskId, "zed", true)).rejects.toThrow("isn't a member");
   });
 });
 
 describe("notifications", () => {
-  it("tells the assignee about a new assignment, but not when you assign yourself", async () => {
+  it("tells each person added to a task, but not when you assign yourself", async () => {
     const { notifications: created } = await tasks.createTask(ana, {
-      projectId, title: "T", status: "todo", assigneeId: "ben",
+      projectId, title: "T", status: "todo", assigneeIds: ["ben"],
     });
     expect(recipients(created)).toEqual(["task_assigned:ben"]);
     const taskId = created[0].taskId;
-    expect(recipients(await tasks.updateTask(ana, taskId, { assigneeId: "ana" }))).toEqual([]);
-    expect(recipients(await tasks.updateTask(ana, taskId, { assigneeId: "cai" }))).toEqual(["task_assigned:cai"]);
-    expect(recipients(await tasks.updateTask(ana, taskId, { assigneeId: "cai" }))).toEqual([]);
+    expect(recipients(await tasks.setAssigned(ana, taskId, "ana", true))).toEqual([]);
+    expect(recipients(await tasks.setAssigned(ana, taskId, "cai", true))).toEqual(["task_assigned:cai"]);
+    expect(recipients(await tasks.setAssigned(ana, taskId, "cai", true))).toEqual([]);
+    expect((await tasks.getTaskDetail(ana, taskId)).task.assigneeIds).toEqual(["ben", "ana", "cai"]);
+  });
+
+  it("alerts everyone assigned, and stops once someone is taken off", async () => {
+    const taskId = await add("T", "todo", "ben");
+    await tasks.setAssigned(ana, taskId, "cai", true);
+    expect(recipients(await tasks.addComment(ana, taskId, "Hi"))).toEqual(["comment_added:ben", "comment_added:cai"]);
+    expect(recipients(await tasks.moveTask(ana, taskId, "review", null))).toEqual(["status_changed:ben", "status_changed:cai"]);
+    expect(await tasks.setAssigned(ana, taskId, "ben", false)).toEqual([]);
+    expect(recipients(await tasks.addComment(ana, taskId, "Hi"))).toEqual(["comment_added:cai"]);
   });
 
   it("tells the assignee and the creator about a status change, never the person who made it", async () => {
@@ -171,7 +184,7 @@ describe("email", () => {
   it("never throws when Resend fails or isn't configured", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    const { notifications: rows } = await tasks.createTask(ana, { projectId, title: "T", status: "todo", assigneeId: "ben" });
+    const { notifications: rows } = await tasks.createTask(ana, { projectId, title: "T", status: "todo", assigneeIds: ["ben"] });
     send.mockRejectedValueOnce(new Error("down"));
     await sendNotificationEmails(rows);
     vi.stubEnv("RESEND_API_KEY", "");
@@ -188,6 +201,24 @@ describe("email", () => {
     expect(email.html).toContain("https://app.example.com/go/org_a/p1/t1");
     expect(email.subject).toBe("<b>Ana commented on a task: A & B C");
   });
+});
+
+it("keeps the person each task was assigned to before tasks could have several", async () => {
+  const old = new PGlite();
+  const run = (name: string) => old.exec(readFileSync(`drizzle/${name}.sql`, "utf8"));
+  await run("0000_init");
+  await run("0001_attachments");
+  await old.exec(`
+    insert into projects (id, org_id, name, created_by) values ('00000000-0000-4000-8000-000000000001', 'org_a', 'P', 'ana');
+    insert into tasks (org_id, project_id, title, assignee_id, created_by, position) values
+      ('org_a', '00000000-0000-4000-8000-000000000001', 'Assigned', 'ben', 'ana', 1),
+      ('org_a', '00000000-0000-4000-8000-000000000001', 'Unassigned', null, 'ana', 2);
+  `);
+  await run("0002_task_assignees");
+  const { rows } = await old.query(
+    "select t.title, a.org_id, a.user_id from task_assignees a join tasks t on t.id = a.task_id",
+  );
+  expect(rows).toEqual([{ title: "Assigned", org_id: "org_a", user_id: "ben" }]);
 });
 
 describe("board order", () => {
@@ -414,7 +445,7 @@ describe("my tasks", () => {
     await add("Someone else's", "todo", "cai");
     await add("Unassigned");
     for (const project of [other, archived]) {
-      await tasks.createTask(ana, { projectId: project.id, title: `In ${project.name}`, status: "todo", assigneeId: "ben" });
+      await tasks.createTask(ana, { projectId: project.id, title: `In ${project.name}`, status: "todo", assigneeIds: ["ben"] });
     }
     await projects.setProjectArchived(ana, archived.id, true);
 
@@ -423,6 +454,10 @@ describe("my tasks", () => {
       ["Mine", "P", "teal"],
       ["In Other", "Other", "rose"],
     ]);
+    await tasks.setAssigned(ana, mine[0].id, "cai", true);
+    for (const person of [ben, cai]) {
+      expect((await tasks.listMyTasks(person))[0]).toMatchObject({ title: "Mine", assigneeIds: ["ben", "cai"] });
+    }
     expect(await tasks.listMyTasks({ userId: "ben", orgId: "org_b" })).toEqual([]);
   });
 
@@ -446,7 +481,7 @@ it("deletes a task together with its subtasks, comments and notifications", asyn
   await tasks.addSubtask(ana, taskId, "S");
   await tasks.addComment(ana, taskId, "C");
   await tasks.deleteTask(ana, taskId);
-  for (const table of [schema.subtasks, schema.comments, schema.notifications]) {
+  for (const table of [schema.taskAssignees, schema.subtasks, schema.comments, schema.notifications]) {
     expect(await db.select().from(table).where(eq(table.taskId, taskId))).toEqual([]);
   }
 });

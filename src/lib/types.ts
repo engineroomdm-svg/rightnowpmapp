@@ -19,7 +19,8 @@ export type TaskItem = {
   priority: Priority;
   /** Calendar date, YYYY-MM-DD, with no time zone. */
   dueDate: string | null;
-  assigneeId: string | null;
+  /** In the order they were added. */
+  assigneeIds: string[];
   position: number;
   subtaskTotal: number;
   subtaskDone: number;

@@ -1,6 +1,6 @@
 "use client";
 
-import { Trash2Icon, XIcon } from "lucide-react";
+import { ChevronDownIcon, Trash2Icon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import useSWR from "swr";
@@ -10,6 +10,7 @@ import { timeAgo } from "@/lib/dates";
 import { fetcher, FetchError, taskKey } from "@/lib/fetcher";
 import type { ActionResult, Member, TaskDetail, TaskItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { AssigneeAvatars, assigneeLabel, assigneeNames } from "./assignees";
 import { MemberAvatar } from "./member-avatar";
 import { QuickAdd } from "./quick-add";
 import { TaskAttachments } from "./task-attachments";
@@ -27,6 +28,12 @@ import {
 } from "./ui/alert-dialog";
 import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from "./ui/dropdown-menu";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
@@ -35,10 +42,8 @@ import { Skeleton } from "./ui/skeleton";
 import { Textarea } from "./ui/textarea";
 
 export type TaskPatch = Partial<
-  Pick<TaskItem, "title" | "description" | "status" | "priority" | "dueDate" | "assigneeId">
+  Pick<TaskItem, "title" | "description" | "status" | "priority" | "dueDate">
 >;
-
-const UNASSIGNED = "unassigned";
 
 type Props = {
   taskId: string | null;
@@ -47,10 +52,19 @@ type Props = {
   members: Member[];
   onClose: () => void;
   onUpdate: (taskId: string, patch: TaskPatch) => void;
+  onAssign: (taskId: string, userId: string, assigned: boolean) => void;
   onDelete: (taskId: string) => void;
 };
 
-export function TaskDrawer({ taskId, listTask, members, onClose, onUpdate, onDelete }: Props) {
+export function TaskDrawer({
+  taskId,
+  listTask,
+  members,
+  onClose,
+  onUpdate,
+  onAssign,
+  onDelete,
+}: Props) {
   const { data, error, mutate } = useSWR<TaskDetail>(taskId && taskKey(taskId), fetcher, {
     refreshInterval: 30_000,
     shouldRetryOnError: (err) => !(err instanceof FetchError && err.status === 404),
@@ -119,7 +133,12 @@ export function TaskDrawer({ taskId, listTask, members, onClose, onUpdate, onDel
           </div>
         ) : (
           <div key={task.id} className="min-h-0 flex-1 space-y-8 overflow-y-auto px-6 py-5">
-            <TaskFields task={task} members={members} onUpdate={(patch) => onUpdate(task.id, patch)} />
+            <TaskFields
+              task={task}
+              members={members}
+              onUpdate={(patch) => onUpdate(task.id, patch)}
+              onAssign={(userId, assigned) => onAssign(task.id, userId, assigned)}
+            />
             {data ? (
               <>
                 <Subtasks taskId={task.id} detail={data} save={save} />
@@ -206,14 +225,15 @@ function TaskFields({
   task,
   members,
   onUpdate,
+  onAssign,
 }: {
   task: TaskItem;
   members: Member[];
   onUpdate: (patch: TaskPatch) => void;
+  onAssign: (userId: string, assigned: boolean) => void;
 }) {
   const title = useAutosave(task.title, (value) => onUpdate({ title: value }), true);
   const description = useAutosave(task.description, (value) => onUpdate({ description: value }));
-  const formerAssignee = task.assigneeId && !members.some((m) => m.id === task.assigneeId);
 
   return (
     <div>
@@ -245,28 +265,8 @@ function TaskFields({
           </SelectContent>
         </Select>
 
-        <Label htmlFor="task-assignee" className="font-normal text-muted-foreground">Assignee</Label>
-        <Select
-          value={task.assigneeId ?? UNASSIGNED}
-          onValueChange={(id) => onUpdate({ assigneeId: id === UNASSIGNED ? null : id })}
-        >
-          <SelectTrigger id="task-assignee" className="w-full max-w-60">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={UNASSIGNED}>No one</SelectItem>
-            {formerAssignee && (
-              <SelectItem value={task.assigneeId!} disabled>
-                Former member
-              </SelectItem>
-            )}
-            {members.map((member) => (
-              <SelectItem key={member.id} value={member.id}>
-                <MemberAvatar member={member} /> {member.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <Label htmlFor="task-assignees" className="font-normal text-muted-foreground">Assignees</Label>
+        <AssigneePicker ids={task.assigneeIds} members={members} onAssign={onAssign} />
 
         <Label htmlFor="task-priority" className="font-normal text-muted-foreground">Priority</Label>
         <Select value={task.priority} onValueChange={(priority: Priority) => onUpdate({ priority })}>
@@ -295,6 +295,55 @@ function TaskFields({
         {...description}
       />
     </div>
+  );
+}
+
+/** Stays open while you tick people, and saves each one right away. */
+function AssigneePicker({
+  ids,
+  members,
+  onAssign,
+}: {
+  ids: string[];
+  members: Member[];
+  onAssign: (userId: string, assigned: boolean) => void;
+}) {
+  // People who left the team can be taken off, but not put back.
+  const former = ids.filter((id) => !members.some((m) => m.id === id));
+  const names = assigneeNames(ids, members);
+  const people = [
+    ...members.map((member) => ({ id: member.id, name: member.name, member })),
+    ...former.map((id) => ({ id, name: "Former member", member: undefined })),
+  ];
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          id="task-assignees"
+          variant="outline"
+          aria-label={`Assignees: ${names || "No one"}`}
+          className="w-full max-w-60 justify-start px-2.5 font-normal"
+        >
+          {ids.length > 0 && <AssigneeAvatars ids={ids} members={members} />}
+          <span className="min-w-0 flex-1 truncate text-left" title={names}>
+            {assigneeLabel(ids, members) || "No one"}
+          </span>
+          <ChevronDownIcon className="text-muted-foreground" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="max-h-72 w-60">
+        {people.map(({ id, name, member }) => (
+          <DropdownMenuCheckboxItem
+            key={id}
+            checked={ids.includes(id)}
+            onCheckedChange={(checked) => onAssign(id, checked)}
+            onSelect={(event) => event.preventDefault()}
+          >
+            <MemberAvatar member={member} /> <span className="truncate">{name}</span>
+          </DropdownMenuCheckboxItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

@@ -9,13 +9,13 @@ import { emailLater, runAction } from "./run";
 
 const title = z.string().trim().min(1, "Give the task a title.").max(200, "Keep the title under 200 characters.");
 const subtaskTitle = z.string().trim().min(1, "Give the subtask a title.").max(200, "Keep the title under 200 characters.");
-const assigneeId = z.string().min(1).max(100).nullable();
+const userId = z.string().min(1).max(100);
 
 const createSchema = z.object({
   projectId: z.uuid(),
   title,
   status: z.enum(STATUSES),
-  assigneeId: assigneeId.optional(),
+  assigneeIds: z.array(userId).max(100).optional(),
 });
 const updateSchema = z.object({
   taskId: z.uuid(),
@@ -26,11 +26,11 @@ const updateSchema = z.object({
       status: z.enum(STATUSES),
       priority: z.enum(PRIORITIES),
       dueDate: z.iso.date("Enter a valid due date.").nullable(),
-      assigneeId,
     })
     .partial()
     .refine((patch) => Object.values(patch).some((v) => v !== undefined), "Nothing to change."),
 });
+const assignSchema = z.object({ taskId: z.uuid(), userId, assigned: z.boolean() });
 const moveSchema = z.object({
   taskId: z.uuid(),
   status: z.enum(STATUSES),
@@ -56,6 +56,13 @@ export async function createTask(input: z.input<typeof createSchema>) {
 export async function updateTask(input: z.input<typeof updateSchema>) {
   return runAction(updateSchema, input, async (ctx, { taskId, patch }) => {
     emailLater(await tasks.updateTask(ctx, taskId, patch));
+    return tasks.getTaskDetail(ctx, taskId);
+  });
+}
+
+export async function setAssigned(input: z.input<typeof assignSchema>) {
+  return runAction(assignSchema, input, async (ctx, { taskId, userId, assigned }) => {
+    emailLater(await tasks.setAssigned(ctx, taskId, userId, assigned));
     return tasks.getTaskDetail(ctx, taskId);
   });
 }
