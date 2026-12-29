@@ -4,9 +4,9 @@ import { useSearchParams } from "next/navigation";
 import { startTransition, useOptimistic } from "react";
 import { toast } from "sonner";
 import { useSWRConfig } from "swr";
-import { deleteTask, updateTask } from "@/actions/tasks";
+import { deleteTask, setAssigned, updateTask } from "@/actions/tasks";
 import { taskKey } from "@/lib/fetcher";
-import type { TaskItem } from "@/lib/types";
+import type { ActionResult, TaskDetail, TaskItem } from "@/lib/types";
 import type { TaskPatch } from "./task-drawer";
 
 /** Updates the URL without a server round trip; useSearchParams picks it up. */
@@ -29,15 +29,33 @@ export function useTaskChanges<T extends TaskItem>(savedTasks: T[]) {
   const open = (taskId: string) => setParam("task", taskId, "push");
   const close = () => setParam("task", null, "replace");
 
-  const update = (taskId: string, patch: TaskPatch, onSaved?: () => void) =>
+  const save = (
+    taskId: string,
+    edit: (task: T) => T,
+    action: () => Promise<ActionResult<TaskDetail>>,
+    onSaved?: () => void,
+  ) =>
     startTransition(async () => {
-      change((list) => list.map((task) => (task.id === taskId ? { ...task, ...patch } : task)));
-      const result = await updateTask({ taskId, patch });
+      change((list) => list.map((task) => (task.id === taskId ? edit(task) : task)));
+      const result = await action();
       if (result.ok) {
         onSaved?.();
         await mutate(taskKey(taskId), result.data, { revalidate: false });
       } else toast.error(result.error);
     });
+
+  const update = (taskId: string, patch: TaskPatch, onSaved?: () => void) =>
+    save(taskId, (task) => ({ ...task, ...patch }), () => updateTask({ taskId, patch }), onSaved);
+
+  const assign = (taskId: string, userId: string, assigned: boolean) =>
+    save(
+      taskId,
+      (task) => {
+        const others = task.assigneeIds.filter((id) => id !== userId);
+        return { ...task, assigneeIds: assigned ? [...others, userId] : others };
+      },
+      () => setAssigned({ taskId, userId, assigned }),
+    );
 
   const remove = (taskId: string) =>
     startTransition(async () => {
@@ -48,5 +66,5 @@ export function useTaskChanges<T extends TaskItem>(savedTasks: T[]) {
       else toast.error(result.error);
     });
 
-  return { tasks, change, openTaskId, open, close, update, remove };
+  return { tasks, change, openTaskId, open, close, update, assign, remove };
 }

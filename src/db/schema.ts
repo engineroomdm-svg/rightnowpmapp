@@ -8,6 +8,7 @@ import {
   jsonb,
   pgEnum,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   unique,
@@ -16,7 +17,7 @@ import {
 import { NOTIFICATION_TYPES, PRIORITIES, STATUSES, type ProjectColor } from "../lib/constants";
 import type { NotificationData } from "../lib/types";
 
-// Users and organizations live in Clerk. `orgId`, `assigneeId`, `authorId` and
+// Users and organizations live in Clerk. `orgId`, `userId`, `authorId` and
 // similar columns hold Clerk ids. Child tables carry `orgId` too, and their
 // foreign keys include it, so a row can never point at another team's data.
 
@@ -60,7 +61,11 @@ export const tasks = pgTable(
     status: taskStatus("status").notNull().default("todo"),
     priority: taskPriority("priority").notNull().default("medium"),
     dueDate: date("due_date", { mode: "string" }),
-    assigneeId: text("assignee_id"),
+    /**
+     * No longer used: see `taskAssignees`. Kept so that the version that was live
+     * before it keeps working during a deploy, or after a rollback.
+     */
+    legacyAssigneeId: text("assignee_id"),
     createdBy: text("created_by").notNull(),
     /** Order inside a board column. New cards land between their neighbours. */
     position: doublePrecision("position").notNull(),
@@ -75,6 +80,26 @@ export const tasks = pgTable(
       foreignColumns: [projects.id, projects.orgId],
     }).onDelete("cascade"),
     index("tasks_board_idx").on(t.projectId, t.status, t.position),
+  ],
+);
+
+/** The people a task is assigned to. All of them are equal. */
+export const taskAssignees = pgTable(
+  "task_assignees",
+  {
+    orgId: text("org_id").notNull(),
+    taskId: uuid("task_id").notNull(),
+    userId: text("user_id").notNull(),
+    createdAt,
+  },
+  (t) => [
+    primaryKey({ name: "task_assignees_pk", columns: [t.taskId, t.userId] }),
+    foreignKey({
+      name: "task_assignees_task_fk",
+      columns: [t.taskId, t.orgId],
+      foreignColumns: [tasks.id, tasks.orgId],
+    }).onDelete("cascade"),
+    index("task_assignees_user_idx").on(t.userId, t.orgId),
   ],
 );
 

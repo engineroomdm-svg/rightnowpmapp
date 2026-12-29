@@ -178,11 +178,11 @@ async function main() {
               orgId,
               projectId,
               dueDate: due === undefined ? null : daysFromNow(due),
-              assigneeId: nextMember(),
               createdBy: memberIds[0],
               position: (index + 1) * 1024,
             })
             .returning();
+          await tx.insert(schema.taskAssignees).values({ orgId, taskId, userId: nextMember() });
           if (subtasks.length) {
             await tx.insert(schema.subtasks).values(
               subtasks.map(([title, completed], i) => ({

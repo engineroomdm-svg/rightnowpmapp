@@ -26,10 +26,10 @@ export function MyTasks({
   /** Stands in for today until the browser, which knows the time zone, takes over. */
   serverDate: string;
 }) {
-  const { tasks, openTaskId, open, close, update, remove } = useTaskChanges(savedTasks);
+  const { tasks, openTaskId, open, close, update, assign, remove } = useTaskChanges(savedTasks);
   const today = useToday() ?? serverDate;
-  // Finishing or reassigning a task takes it off the list before the save completes.
-  const mine = tasks.filter((task) => task.status !== "done" && task.assigneeId === userId);
+  // Finishing a task or taking yourself off it takes it off the list before the save completes.
+  const mine = tasks.filter((task) => task.status !== "done" && task.assigneeIds.includes(userId));
 
   const complete = (task: MyTaskItem) =>
     update(task.id, { status: "done" }, () =>
@@ -48,7 +48,7 @@ export function MyTasks({
           <h2 className="font-medium">Nothing on your list</h2>
           <p className="mx-auto mt-1 mb-5 max-w-sm text-sm text-muted-foreground">
             Open tasks assigned to you, from every project, show up here. To add one, open a task in
-            a project and choose yourself as the assignee.
+            a project and add yourself as an assignee.
           </p>
           <Button asChild variant="outline">
             <Link href="/projects">See all projects</Link>
@@ -88,6 +88,7 @@ export function MyTasks({
         members={members}
         onClose={close}
         onUpdate={update}
+        onAssign={assign}
         onDelete={remove}
       />
     </div>
