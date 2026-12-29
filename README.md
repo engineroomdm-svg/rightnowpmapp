@@ -67,7 +67,7 @@ With more than one team, the script lists them and asks you to pick one: `npm ru
 
 ## Deploy to Vercel
 
-1. In Vercel, select **Add New**, then **Project**, and import this repository. The default build settings are right.
+1. In Vercel, select **Add New**, then **Project**, and import this repository. The build settings come from `vercel.json`, so leave the defaults.
 2. Under **Environment Variables**, add these for **Production** and **Preview**:
 
    | Name | Value |
@@ -77,12 +77,16 @@ With more than one team, the script lists them and asks you to pick one: `npm ru
    | `NEXT_PUBLIC_CLERK_SIGN_IN_URL` | `/sign-in` |
    | `NEXT_PUBLIC_CLERK_SIGN_UP_URL` | `/sign-up` |
    | `DATABASE_URL` | The pooled connection string |
+   | `DATABASE_URL_UNPOOLED` | The direct connection string, used by migrations. If you leave it out, `DATABASE_URL` is used |
    | `RESEND_API_KEY` | From Resend |
    | `EMAIL_FROM` | Your sender address, without surrounding quotes |
    | `APP_URL` | Your app's address, such as `https://tasks.example.com` |
 
-3. Select **Deploy**.
-4. Migrations don't run during a deploy. Before deploying a version that adds files to `drizzle/`, run `npm run db:migrate` with the production database's connection strings in `.env.local`.
+   If you connect a Neon database from the project's **Storage** tab, Vercel adds both database values. Leave the custom prefix empty, and connect it before the first production deploy.
+
+3. Select **Deploy**. Production deploys apply any new migrations in `drizzle/` before the build. If a migration fails, the deploy stops and the live version stays up.
+
+Preview deploys don't run migrations. If a branch adds one, run `npm run db:migrate` against the preview database yourself. The live version keeps running while a production deploy migrates, so avoid migrations that break it, such as dropping a column it still uses.
 
 Clerk's test keys (`pk_test_`, `sk_test_`) work on a `vercel.app` address, which is enough to try the app. For real use, add your own domain in Vercel, create a **Production** instance in Clerk, add the DNS records it lists, and replace both Clerk keys in Vercel's Production environment with the `pk_live_` and `sk_live_` ones. Clerk doesn't accept a `vercel.app` address for production. Organizations have to be enabled in the production instance too, and test teams don't carry over.
 
