@@ -24,15 +24,25 @@ export type TaskItem = {
   subtaskTotal: number;
   subtaskDone: number;
   commentCount: number;
+  attachmentCount: number;
 };
 
 export type SubtaskItem = { id: string; title: string; completed: boolean };
 export type CommentItem = { id: string; authorId: string; body: string; createdAt: string };
+export type AttachmentItem = {
+  id: string;
+  name: string;
+  contentType: string;
+  size: number;
+  uploadedBy: string;
+  uploadedAt: string;
+};
 
 export type TaskDetail = {
   task: TaskItem;
   subtasks: SubtaskItem[];
   comments: CommentItem[];
+  attachments: AttachmentItem[];
 };
 
 export type NotificationData = {

@@ -7,11 +7,12 @@ import useSWR from "swr";
 import { addComment, addSubtask, deleteSubtask, updateSubtask } from "@/actions/tasks";
 import { PRIORITIES, STATUSES, type Priority, type Status } from "@/lib/constants";
 import { timeAgo } from "@/lib/dates";
-import { fetcher, FetchError } from "@/lib/fetcher";
+import { fetcher, FetchError, taskKey } from "@/lib/fetcher";
 import type { ActionResult, Member, TaskDetail, TaskItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { MemberAvatar } from "./member-avatar";
 import { QuickAdd } from "./quick-add";
+import { TaskAttachments } from "./task-attachments";
 import { PriorityLabel, StatusLabel } from "./task-fields";
 import {
   AlertDialog,
@@ -36,8 +37,6 @@ import { Textarea } from "./ui/textarea";
 export type TaskPatch = Partial<
   Pick<TaskItem, "title" | "description" | "status" | "priority" | "dueDate" | "assigneeId">
 >;
-
-export const taskKey = (taskId: string) => `/api/tasks/${encodeURIComponent(taskId)}`;
 
 const UNASSIGNED = "unassigned";
 
@@ -95,7 +94,7 @@ export function TaskDrawer({ taskId, listTask, members, onClose, onUpdate, onDel
         }}
       >
         <SheetTitle className="sr-only">{task?.title ?? "Task"}</SheetTitle>
-        <SheetDescription className="sr-only">Task details, subtasks and comments</SheetDescription>
+        <SheetDescription className="sr-only">Task details, subtasks, files and comments</SheetDescription>
         <div className="flex h-14 shrink-0 items-center justify-end gap-1 border-b px-4">
           {task && <DeleteButton title={task.title} onDelete={() => onDelete(task.id)} />}
           <SheetClose asChild>
@@ -124,12 +123,13 @@ export function TaskDrawer({ taskId, listTask, members, onClose, onUpdate, onDel
             {data ? (
               <>
                 <Subtasks taskId={task.id} detail={data} save={save} />
+                <TaskAttachments taskId={task.id} detail={data} members={members} save={save} />
                 <Comments taskId={task.id} detail={data} members={members} save={save} />
               </>
             ) : error ? (
               <p className="text-sm text-muted-foreground">
-                Subtasks and comments didn&apos;t load. Check your connection; they will retry on
-                their own.
+                Subtasks, files and comments didn&apos;t load. Check your connection; they will retry
+                on their own.
               </p>
             ) : (
               <Skeleton className="h-32 w-full" />
@@ -153,8 +153,8 @@ function DeleteButton({ title, onDelete }: { title: string; onDelete: () => void
         <AlertDialogHeader>
           <AlertDialogTitle>Delete this task?</AlertDialogTitle>
           <AlertDialogDescription>
-            &ldquo;{title}&rdquo; and its subtasks and comments will be deleted for the whole team.
-            This can&apos;t be undone.
+            &ldquo;{title}&rdquo; and its subtasks, files and comments will be deleted for the whole
+            team. This can&apos;t be undone.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -332,7 +332,7 @@ function DueDateInput({
   );
 }
 
-type Save = (
+export type Save = (
   action: () => Promise<ActionResult<TaskDetail>>,
   optimistic?: (detail: TaskDetail) => TaskDetail,
 ) => Promise<boolean>;

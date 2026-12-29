@@ -1,7 +1,9 @@
 "use server";
 
 import { z } from "zod";
+import { after } from "next/server";
 import { PRIORITIES, STATUSES } from "@/lib/constants";
+import * as attachments from "@/server/services/attachments";
 import * as tasks from "@/server/services/tasks";
 import { emailLater, runAction } from "./run";
 
@@ -65,7 +67,11 @@ export async function moveTask(input: z.input<typeof moveSchema>) {
 }
 
 export async function deleteTask(input: z.input<typeof taskIdSchema>) {
-  return runAction(taskIdSchema, input, (ctx, { taskId }) => tasks.deleteTask(ctx, taskId));
+  return runAction(taskIdSchema, input, async (ctx, { taskId }) => {
+    const files = await attachments.listFiles(ctx, taskId);
+    await tasks.deleteTask(ctx, taskId);
+    if (files.length) after(() => attachments.removeFiles(files));
+  });
 }
 
 export async function addSubtask(input: z.input<typeof addSubtaskSchema>) {

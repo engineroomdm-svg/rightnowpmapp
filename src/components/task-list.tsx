@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDownIcon, ArrowUpIcon, MessageSquareIcon, SquareCheckIcon } from "lucide-react";
+import { ArrowDownIcon, ArrowUpIcon, MessageSquareIcon, PaperclipIcon, SquareCheckIcon } from "lucide-react";
 import { useMemo, useState } from "react";
 import { PRIORITIES, STATUSES } from "@/lib/constants";
 import type { Member, TaskItem } from "@/lib/types";
@@ -151,7 +151,7 @@ export function TaskList({
 }
 
 export function TaskCounts({ task }: { task: TaskItem }) {
-  if (!task.subtaskTotal && !task.commentCount) return null;
+  if (!task.subtaskTotal && !task.attachmentCount && !task.commentCount) return null;
   return (
     <span className="flex shrink-0 items-center gap-2.5 text-xs text-muted-foreground tabular-nums">
       {task.subtaskTotal > 0 && (
@@ -159,6 +159,13 @@ export function TaskCounts({ task }: { task: TaskItem }) {
           <SquareCheckIcon className="size-3.5" aria-hidden />
           <span className="sr-only">Subtasks done: </span>
           {task.subtaskDone}/{task.subtaskTotal}
+        </span>
+      )}
+      {task.attachmentCount > 0 && (
+        <span className="flex items-center gap-1">
+          <PaperclipIcon className="size-3.5" aria-hidden />
+          <span className="sr-only">Files: </span>
+          {task.attachmentCount}
         </span>
       )}
       {task.commentCount > 0 && (

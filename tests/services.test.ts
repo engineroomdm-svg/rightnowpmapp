@@ -23,9 +23,17 @@ vi.mock("resend", () => ({
   },
 }));
 
+const blob = vi.hoisted(() => ({ del: vi.fn(), head: vi.fn(), get: vi.fn(), issueSignedToken: vi.fn() }));
+vi.mock("@vercel/blob", () => ({ ...blob, BlobNotFoundError: class extends Error {} }));
+let session: { userId: string; orgId: string } | null = null;
+vi.mock("@/server/auth", () => ({ getOrgContext: async () => session }));
+
 const projects = await import("@/server/services/projects");
 const tasks = await import("@/server/services/tasks");
 const notifications = await import("@/server/services/notifications");
+const attachments = await import("@/server/services/attachments");
+const { GET: openFile } = await import("@/app/api/attachments/[id]/route");
+const { POST: signFile } = await import("@/app/api/attachments/upload/route");
 const { renderEmail, sendNotificationEmails } = await import("@/server/email");
 
 const ana = { userId: "ana", orgId: "org_a" };
@@ -47,6 +55,9 @@ beforeEach(async () => {
   await db.delete(schema.projects);
   await db.delete(schema.userSettings);
   send.mockReset().mockResolvedValue({ data: {}, error: null });
+  for (const mock of Object.values(blob)) mock.mockReset();
+  blob.head.mockResolvedValue({ size: 5 });
+  vi.stubEnv("BLOB_STORE_ID", "store_test");
   vi.stubEnv("RESEND_API_KEY", "re_test");
   vi.stubEnv("EMAIL_FROM", "App <app@example.com>");
   vi.stubEnv("APP_URL", "https://app.example.com/");
@@ -188,6 +199,140 @@ describe("board order", () => {
     await add("Last");
     for (let i = 0; i < 80; i++) await tasks.moveTask(ana, others[i % 2], "todo", first);
     expect(await column("todo")).toEqual(["First", "Y", "X", "Last"]);
+  });
+});
+
+describe("files", () => {
+  const input = { name: "plan.pdf", contentType: "application/pdf", size: 5 };
+  const upload = async (taskId: string, extra = {}) => {
+    const { id } = await attachments.startUpload(ana, { taskId, ...input, ...extra });
+    await attachments.finishUpload(ana, id);
+    return id;
+  };
+  const open = (id: string, query = "", headers = {}) =>
+    openFile(new Request(`https://app.example.com/api/attachments/${id}${query}`, { headers }), {
+      params: Promise.resolve({ id }),
+    });
+  const serve = (headers = {}) =>
+    blob.get.mockImplementation(async () => ({
+      statusCode: 200,
+      stream: new Response("hello").body,
+      headers: new Headers({ "content-length": "5", ...headers }),
+      blob: { etag: '"e"' },
+    }));
+
+  it("lists a file only once it has arrived", async () => {
+    const taskId = await add("T");
+    const { id, path } = await attachments.startUpload(ana, { taskId, ...input });
+    expect(path).toBe(`org_a/${taskId}/${id}`);
+    expect((await tasks.getTaskDetail(ana, taskId)).attachments).toEqual([]);
+    await expect(attachments.getAttachment(ana, id)).rejects.toThrow("not found");
+    await attachments.finishUpload(ana, id);
+    const detail = await tasks.getTaskDetail(ben, taskId);
+    expect(detail.attachments).toMatchObject([{ id, name: "plan.pdf", size: 5, uploadedBy: "ana" }]);
+    expect(detail.task.attachmentCount).toBe(1);
+  });
+
+  it("keeps one team's files from another", async () => {
+    const taskId = await add("T");
+    const id = await upload(taskId);
+    const { id: pending, path } = await attachments.startUpload(ana, { taskId, ...input });
+    for (const attempt of [
+      () => attachments.startUpload(zed, { taskId, ...input }),
+      () => attachments.signUpload(zed, pending, path),
+      () => attachments.finishUpload(zed, pending),
+      () => attachments.getAttachment(zed, id),
+      () => attachments.deleteAttachment(zed, id),
+    ]) {
+      await expect(attempt()).rejects.toThrow("not found");
+    }
+    expect(await attachments.listFiles(zed, taskId)).toEqual([]);
+
+    session = zed;
+    expect((await open(id)).status).toBe(404);
+    session = null;
+    expect((await open(id)).status).toBe(401);
+    expect(blob.get).not.toHaveBeenCalled();
+    expect(blob.del).not.toHaveBeenCalled();
+    expect(blob.issueSignedToken).not.toHaveBeenCalled();
+  });
+
+  it("signs only the announced upload, for the person who started it", async () => {
+    const scope = Buffer.from(JSON.stringify({ storeId: "test", operations: ["put"] })).toString("base64url");
+    blob.issueSignedToken.mockResolvedValue({ delegationToken: `${scope}.s`, clientSigningToken: "k" });
+    const { id, path } = await attachments.startUpload(ana, { taskId: await add("T"), ...input });
+    const sign = (pathname: string) =>
+      signFile(
+        new Request("https://app.example.com/api/attachments/upload", {
+          method: "POST",
+          body: JSON.stringify({
+            type: "blob.generate-presigned-url",
+            payload: { pathname, clientPayload: id, multipart: false },
+          }),
+        }),
+      );
+    session = ben;
+    expect((await sign(path)).status).toBe(404);
+    session = ana;
+    expect((await sign("org_a/other")).status).toBe(404);
+    expect(blob.issueSignedToken).not.toHaveBeenCalled();
+    expect((await sign(path)).status).toBe(200);
+    expect(blob.issueSignedToken.mock.calls[0][0]).toMatchObject({
+      pathname: path, operations: ["put"], maximumSizeInBytes: 5,
+    });
+    await attachments.finishUpload(ana, id);
+    expect((await sign(path)).status).toBe(404);
+  });
+
+  it("shows safe types in the browser and downloads the rest", async () => {
+    session = ana;
+    const taskId = await add("T");
+    serve();
+    const pdf = await upload(taskId, { name: 'Über "plan".pdf' });
+    const shown = await open(pdf);
+    expect(await shown.text()).toBe("hello");
+    expect(shown.headers.get("content-disposition")).toBe(
+      "inline; filename=\"_ber _plan_.pdf\"; filename*=UTF-8''%C3%9Cber%20%22plan%22.pdf",
+    );
+    expect(shown.headers.get("x-content-type-options")).toBe("nosniff");
+    expect((await open(pdf, "?download")).headers.get("content-disposition")).toMatch(/^attachment/);
+    for (const contentType of ["text/html", "image/svg+xml"]) {
+      const id = await upload(taskId, { contentType });
+      expect((await open(id)).headers.get("content-disposition")).toMatch(/^attachment/);
+    }
+    serve({ "content-range": "bytes 0-4/50" });
+    expect((await open(pdf, "", { range: "bytes=0-4" })).status).toBe(206);
+    expect(blob.get.mock.lastCall![1].headers.get("range")).toBe("bytes=0-4");
+  });
+
+  it("deletes the stored file first, so a failure can be tried again", async () => {
+    const taskId = await add("T");
+    const id = await upload(taskId);
+    blob.del.mockRejectedValueOnce(new Error("down"));
+    await expect(attachments.deleteAttachment(ana, id)).rejects.toThrow("down");
+    expect((await tasks.getTaskDetail(ana, taskId)).attachments).toHaveLength(1);
+    await attachments.deleteAttachment(ben, id);
+    expect(blob.del).toHaveBeenLastCalledWith(`org_a/${taskId}/${id}`);
+    expect((await tasks.getTaskDetail(ana, taskId)).attachments).toEqual([]);
+  });
+
+  it("cleans up only old uploads that never finished", async () => {
+    const taskId = await add("T");
+    const old = new Date(Date.now() - 25 * 60 * 60 * 1000);
+    const done = await upload(taskId);
+    const { path } = await attachments.startUpload(ana, { taskId, ...input });
+    await db.update(schema.attachments).set({ createdAt: old });
+    const { id: recent } = await attachments.startUpload(ana, { taskId, ...input });
+    await attachments.removeAbandonedUploads(ana);
+    expect(blob.del).toHaveBeenCalledWith([path]);
+    const left = await db.select().from(schema.attachments);
+    expect(left.map((row) => row.id).sort()).toEqual([done, recent].sort());
+  });
+
+  it("explains when storage isn't connected", async () => {
+    vi.stubEnv("BLOB_STORE_ID", "");
+    vi.stubEnv("BLOB_READ_WRITE_TOKEN", "");
+    await expect(attachments.startUpload(ana, { taskId: await add("T"), ...input })).rejects.toThrow("isn't set up");
   });
 });
 

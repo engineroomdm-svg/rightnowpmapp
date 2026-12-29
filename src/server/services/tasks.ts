@@ -1,7 +1,7 @@
 import "server-only";
-import { and, asc, count, eq, inArray, max, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNotNull, max, sql } from "drizzle-orm";
 import { getDb, type Db } from "@/db";
-import { comments, projects, subtasks, tasks } from "@/db/schema";
+import { attachments, comments, projects, subtasks, tasks } from "@/db/schema";
 import type { Priority, Status } from "@/lib/constants";
 import type { Member, TaskDetail, TaskItem } from "@/lib/types";
 import type { OrgContext } from "../auth";
@@ -53,7 +53,7 @@ async function lockProject(tx: Tx, ctx: OrgContext, projectId: string) {
   if (!project) throw new NotFoundError("Project not found.");
 }
 
-async function findTask(ctx: OrgContext, taskId: string): Promise<TaskRow> {
+export async function findTask(ctx: OrgContext, taskId: string): Promise<TaskRow> {
   const [task] = await getDb().select().from(tasks).where(owned(ctx, taskId));
   if (!task) throw new NotFoundError("Task not found.");
   return task;
@@ -95,7 +95,7 @@ async function toItems(rows: TaskRow[]): Promise<TaskItem[]> {
   if (!rows.length) return [];
   const db = getDb();
   const ids = rows.map((row) => row.id);
-  const [subtaskCounts, commentCounts] = await Promise.all([
+  const [subtaskCounts, commentCounts, attachmentCounts] = await Promise.all([
     db
       .select({
         taskId: subtasks.taskId,
@@ -110,9 +110,15 @@ async function toItems(rows: TaskRow[]): Promise<TaskItem[]> {
       .from(comments)
       .where(inArray(comments.taskId, ids))
       .groupBy(comments.taskId),
+    db
+      .select({ taskId: attachments.taskId, total: count() })
+      .from(attachments)
+      .where(and(inArray(attachments.taskId, ids), isNotNull(attachments.uploadedAt)))
+      .groupBy(attachments.taskId),
   ]);
   const subtasksBy = new Map(subtaskCounts.map((c) => [c.taskId, c]));
   const commentsBy = new Map(commentCounts.map((c) => [c.taskId, c.total]));
+  const attachmentsBy = new Map(attachmentCounts.map((c) => [c.taskId, c.total]));
   return rows.map((row) => ({
     id: row.id,
     projectId: row.projectId,
@@ -126,6 +132,7 @@ async function toItems(rows: TaskRow[]): Promise<TaskItem[]> {
     subtaskTotal: subtasksBy.get(row.id)?.total ?? 0,
     subtaskDone: subtasksBy.get(row.id)?.done ?? 0,
     commentCount: commentsBy.get(row.id) ?? 0,
+    attachmentCount: attachmentsBy.get(row.id) ?? 0,
   }));
 }
 
@@ -155,10 +162,15 @@ export async function countTasks(ctx: OrgContext) {
 export async function getTaskDetail(ctx: OrgContext, taskId: string): Promise<TaskDetail> {
   const db = getDb();
   const row = await findTask(ctx, taskId);
-  const [[task], subtaskRows, commentRows] = await Promise.all([
+  const [[task], subtaskRows, commentRows, attachmentRows] = await Promise.all([
     toItems([row]),
     db.select().from(subtasks).where(eq(subtasks.taskId, taskId)).orderBy(asc(subtasks.createdAt)),
     db.select().from(comments).where(eq(comments.taskId, taskId)).orderBy(asc(comments.createdAt)),
+    db
+      .select()
+      .from(attachments)
+      .where(and(eq(attachments.taskId, taskId), isNotNull(attachments.uploadedAt)))
+      .orderBy(asc(attachments.uploadedAt)),
   ]);
   return {
     task,
@@ -168,6 +180,14 @@ export async function getTaskDetail(ctx: OrgContext, taskId: string): Promise<Ta
       authorId,
       body,
       createdAt: createdAt.toISOString(),
+    })),
+    attachments: attachmentRows.map(({ id, name, contentType, size, uploadedBy, uploadedAt }) => ({
+      id,
+      name,
+      contentType,
+      size,
+      uploadedBy,
+      uploadedAt: uploadedAt!.toISOString(),
     })),
   };
 }
