@@ -19,6 +19,8 @@ function toItem(row: typeof projects.$inferSelect): ProjectItem {
   };
 }
 
+const byName = new Intl.Collator("en", { sensitivity: "base", numeric: true });
+
 const owned = (ctx: OrgContext, projectId: string) =>
   and(eq(projects.id, projectId), eq(projects.orgId, ctx.orgId));
 
@@ -28,7 +30,8 @@ export async function listProjects(ctx: OrgContext): Promise<ProjectItem[]> {
     .from(projects)
     .where(eq(projects.orgId, ctx.orgId))
     .orderBy(asc(projects.createdAt));
-  return rows.map(toItem);
+  // Sorted here, not in SQL, because the database collation may put lowercase names last.
+  return rows.map(toItem).sort((a, b) => byName.compare(a.name, b.name));
 }
 
 export async function getProject(ctx: OrgContext, projectId: string): Promise<ProjectItem | null> {
