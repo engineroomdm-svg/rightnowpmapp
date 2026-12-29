@@ -25,6 +25,8 @@ Fill in `.env.local` as you go through the next steps.
 
 Invite teammates from inside the app: open the team menu at the top of the sidebar, then **Manage** and **Members**.
 
+To remind someone who hasn't joined yet, an admin opens **Manage**, then **Pending invites**, and selects **Send reminder**. Clerk can't resend an invite, so this cancels the old one and emails a new one, valid for 30 days. The earlier link stops working, and the new one opens this app at `APP_URL`.
+
 ### 3. Database
 
 Create a PostgreSQL database with either provider, and copy two connection strings:
@@ -125,7 +127,7 @@ Deleting a file or its task deletes the stored file too. Uploads that never fini
 
 | Command | What it does |
 | --- | --- |
-| `npm test` | Tests team isolation, files, notifications, emails and board order in an in-memory Postgres |
+| `npm test` | Tests team isolation, files, invite reminders, notifications, emails and board order in an in-memory Postgres |
 | `npm run typecheck`, `npm run lint` | Static checks |
 | `npm run db:generate` | Creates a migration after you change `src/db/schema.ts` |
 

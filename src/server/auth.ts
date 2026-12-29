@@ -18,3 +18,8 @@ export async function getOrgContext(): Promise<OrgContext | null> {
   const { userId, orgId } = await auth();
   return userId && orgId ? { userId, orgId } : null;
 }
+
+/** Whether the signed-in person is an admin of the team they have open. */
+export async function isOrgAdmin(): Promise<boolean> {
+  return (await auth()).orgRole === "org:admin";
+}
