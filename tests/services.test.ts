@@ -345,3 +345,11 @@ it("deletes a task together with its subtasks, comments and notifications", asyn
     expect(await db.select().from(table).where(eq(table.taskId, taskId))).toEqual([]);
   }
 });
+
+it("lists projects alphabetically, ignoring case", async () => {
+  for (const name of ["Zeta", "aaapolymer", "Beta"]) {
+    await projects.createProject(ana, { name, description: "", color: "teal" });
+  }
+  const names = (await projects.listProjects(ana)).map((p) => p.name);
+  expect(names).toEqual(["aaapolymer", "Beta", "P", "Zeta"]);
+});
