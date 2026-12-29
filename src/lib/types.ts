@@ -1,0 +1,59 @@
+import type { NotificationType, Priority, ProjectColor, Status } from "./constants";
+
+export type Member = { id: string; name: string; imageUrl: string | null };
+
+export type ProjectItem = {
+  id: string;
+  name: string;
+  description: string;
+  color: ProjectColor;
+  archivedAt: string | null;
+};
+
+export type TaskItem = {
+  id: string;
+  projectId: string;
+  title: string;
+  description: string;
+  status: Status;
+  priority: Priority;
+  /** Calendar date, YYYY-MM-DD, with no time zone. */
+  dueDate: string | null;
+  assigneeId: string | null;
+  position: number;
+  subtaskTotal: number;
+  subtaskDone: number;
+  commentCount: number;
+};
+
+export type SubtaskItem = { id: string; title: string; completed: boolean };
+export type CommentItem = { id: string; authorId: string; body: string; createdAt: string };
+
+export type TaskDetail = {
+  task: TaskItem;
+  subtasks: SubtaskItem[];
+  comments: CommentItem[];
+};
+
+export type NotificationData = {
+  actorName: string;
+  fromStatus?: Status;
+  toStatus?: Status;
+  excerpt?: string;
+};
+
+export type NotificationItem = {
+  id: string;
+  type: NotificationType;
+  data: NotificationData;
+  taskId: string;
+  taskTitle: string;
+  projectId: string;
+  projectName: string;
+  readAt: string | null;
+  createdAt: string;
+};
+
+export type NotificationFeed = { items: NotificationItem[]; unreadCount: number };
+
+export type ActionResult<T = void> = { ok: true; data: T } | { ok: false; error: string };

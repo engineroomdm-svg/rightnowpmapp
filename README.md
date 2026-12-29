@@ -1,0 +1,111 @@
+# RightNow Projects
+
+Team projects and tasks: list and board views, a task drawer with subtasks and comments, and in-app and email notifications.
+
+Next.js 16 (App Router), Tailwind CSS, shadcn/ui, Clerk Organizations, PostgreSQL with Drizzle, dnd-kit, Resend. Needs Node 22 or later.
+
+## Set up
+
+### 1. Install
+
+```bash
+npm install
+cp .env.example .env.local
+```
+
+Fill in `.env.local` as you go through the next steps.
+
+### 2. Clerk
+
+1. In the [Clerk Dashboard](https://dashboard.clerk.com), create an application and choose how people sign in, such as email and Google.
+2. Open **Organization settings**, select **Enable Organizations**, choose **Membership required**, and select **Enable**. Everyone then joins or creates a team right after signing in.
+3. Check **Membership limit** on the same page. The default is 5 people per team. Without Clerk's B2B Authentication add-on, the most you can set is 20.
+4. If only you should create teams, turn off **Allow user-created organizations**, then create the team yourself under **Organizations**.
+5. Open **API keys** and copy the publishable key into `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` and the secret key into `CLERK_SECRET_KEY`.
+
+Invite teammates from inside the app: open the team menu at the top of the sidebar, then **Manage** and **Members**.
+
+### 3. Database
+
+Create a PostgreSQL database with either provider, and copy two connection strings:
+
+| | `DATABASE_URL` (used by the app) | `DATABASE_URL_UNPOOLED` (used by migrations) |
+| --- | --- | --- |
+| Neon | Pooled connection, host contains `-pooler` | Direct connection |
+| Supabase | Transaction pooler, port 6543 | Session pooler, port 5432 |
+
+Create the tables:
+
+```bash
+npm run db:migrate
+```
+
+On Supabase, also turn off the **Data API** in the project's Data API settings. This app never uses it, and it could otherwise expose these tables to anyone who has the project's public key.
+
+### 4. Resend
+
+1. In [Resend](https://resend.com/domains), open **Domains**, select **Add Domain**, and enter a domain or subdomain you own, such as `notifications.example.com`.
+2. Open the **Records** tab and add each DNS record at your DNS provider, exactly as shown. Verification often takes about 15 minutes and can take up to 72 hours.
+3. Open **API Keys**, create a key with **Sending access**, and copy it into `RESEND_API_KEY`.
+4. Set `EMAIL_FROM` to an address on that domain, such as `RightNow Projects <tasks@notifications.example.com>`.
+
+Without these two values the app works but sends no email.
+
+### 5. Run it
+
+```bash
+npm run dev
+```
+
+Open http://localhost:3000, sign in and create your team. To add sample projects to it:
+
+```bash
+npm run db:seed
+```
+
+With more than one team, the script lists them and asks you to pick one: `npm run db:seed -- --org org_...`. It only adds rows, and skips a team that already has projects unless you pass `--force`.
+
+## Deploy to Vercel
+
+1. In Vercel, select **Add New**, then **Project**, and import this repository. The default build settings are right.
+2. Under **Environment Variables**, add these for **Production** and **Preview**:
+
+   | Name | Value |
+   | --- | --- |
+   | `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | From Clerk, API keys |
+   | `CLERK_SECRET_KEY` | From Clerk, API keys |
+   | `NEXT_PUBLIC_CLERK_SIGN_IN_URL` | `/sign-in` |
+   | `NEXT_PUBLIC_CLERK_SIGN_UP_URL` | `/sign-up` |
+   | `DATABASE_URL` | The pooled connection string |
+   | `RESEND_API_KEY` | From Resend |
+   | `EMAIL_FROM` | Your sender address, without surrounding quotes |
+   | `APP_URL` | Your app's address, such as `https://tasks.example.com` |
+
+3. Select **Deploy**.
+4. Migrations don't run during a deploy. Before deploying a version that adds files to `drizzle/`, run `npm run db:migrate` with the production database's connection strings in `.env.local`.
+
+Clerk's test keys (`pk_test_`, `sk_test_`) work on a `vercel.app` address, which is enough to try the app. For real use, add your own domain in Vercel, create a **Production** instance in Clerk, add the DNS records it lists, and replace both Clerk keys in Vercel's Production environment with the `pk_live_` and `sk_live_` ones. Clerk doesn't accept a `vercel.app` address for production. Organizations have to be enabled in the production instance too, and test teams don't carry over.
+
+After changing an environment variable, redeploy for it to take effect.
+
+## Who gets notified
+
+| Event | Recipients |
+| --- | --- |
+| Task assigned | The new assignee |
+| Status changed | The assignee and the person who created the task |
+| Comment added | The assignee, the creator, and everyone who commented before |
+
+The person who made the change is never notified. Each person can turn off emails under **Settings**; notifications in the app stay on. Emails are sent once, right after the change is saved. If Resend fails, the error is in the Vercel logs and the email isn't retried, but the notification in the app is always there.
+
+## Work on the code
+
+| Command | What it does |
+| --- | --- |
+| `npm test` | Tests team isolation, notifications, emails and board order in an in-memory Postgres |
+| `npm run typecheck`, `npm run lint` | Static checks |
+| `npm run db:generate` | Creates a migration after you change `src/db/schema.ts` |
+
+- `src/actions` holds the server actions. Each goes through `runAction`, which checks the session and team and validates the input.
+- `src/server/services` holds the queries. Every query is limited to the caller's `orgId`, and the foreign keys include it too.
+- `src/components/ui` holds the shadcn/ui components.

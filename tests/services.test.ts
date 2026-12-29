@@ -1,0 +1,202 @@
+import { PGlite } from "@electric-sql/pglite";
+import { eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/pglite";
+import { migrate } from "drizzle-orm/pglite/migrator";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import * as schema from "@/db/schema";
+import type { Status } from "@/lib/constants";
+
+const db = drizzle(new PGlite(), { schema });
+const send = vi.fn();
+
+vi.mock("@/db", () => ({ getDb: () => db }));
+vi.mock("@/server/members", () => ({
+  getMembers: async (orgId: string) =>
+    orgId === "org_a"
+      ? ["ana", "ben", "cai"].map((id) => ({ id, name: id.toUpperCase(), imageUrl: null }))
+      : [{ id: "zed", name: "ZED", imageUrl: null }],
+  getEmailAddresses: async (ids: string[]) => new Map(ids.map((id) => [id, `${id}@example.com`])),
+}));
+vi.mock("resend", () => ({
+  Resend: class {
+    batch = { send };
+  },
+}));
+
+const projects = await import("@/server/services/projects");
+const tasks = await import("@/server/services/tasks");
+const notifications = await import("@/server/services/notifications");
+const { renderEmail, sendNotificationEmails } = await import("@/server/email");
+
+const ana = { userId: "ana", orgId: "org_a" };
+const ben = { userId: "ben", orgId: "org_a" };
+const cai = { userId: "cai", orgId: "org_a" };
+const zed = { userId: "zed", orgId: "org_b" };
+
+let projectId: string;
+
+const add = async (title: string, status: Status = "todo", assigneeId?: string) =>
+  (await tasks.createTask(ana, { projectId, title, status, assigneeId })).taskId;
+const column = async (status: Status) =>
+  (await tasks.listTasks(ana, projectId)).filter((t) => t.status === status).map((t) => t.title);
+const recipients = (rows: { recipientId: string; type: string }[]) =>
+  rows.map((row) => `${row.type}:${row.recipientId}`).sort();
+
+beforeAll(() => migrate(db, { migrationsFolder: "drizzle" }));
+beforeEach(async () => {
+  await db.delete(schema.projects);
+  await db.delete(schema.userSettings);
+  send.mockReset().mockResolvedValue({ data: {}, error: null });
+  vi.stubEnv("RESEND_API_KEY", "re_test");
+  vi.stubEnv("EMAIL_FROM", "App <app@example.com>");
+  vi.stubEnv("APP_URL", "https://app.example.com/");
+  projectId = (await projects.createProject(ana, { name: "P", description: "", color: "teal" })).id;
+});
+
+describe("team isolation", () => {
+  it("hides one team's data from another and refuses its changes", async () => {
+    const taskId = await add("Secret");
+    await tasks.addSubtask(ana, taskId, "Step");
+    const { subtasks } = await tasks.getTaskDetail(ana, taskId);
+
+    expect(await projects.listProjects(zed)).toEqual([]);
+    expect(await projects.getProject(zed, projectId)).toBeNull();
+    expect(await tasks.listTasks(zed, projectId)).toEqual([]);
+    expect((await tasks.countTasks(zed)).size).toBe(0);
+    const attempts = [
+      () => tasks.getTaskDetail(zed, taskId),
+      () => tasks.createTask(zed, { projectId, title: "x", status: "todo" }),
+      () => tasks.updateTask(zed, taskId, { title: "x" }),
+      () => tasks.moveTask(zed, taskId, "done", null),
+      () => tasks.addSubtask(zed, taskId, "x"),
+      () => tasks.updateSubtask(zed, subtasks[0].id, { completed: true }),
+      () => tasks.deleteSubtask(zed, subtasks[0].id),
+      () => tasks.addComment(zed, taskId, "x"),
+      () => tasks.deleteTask(zed, taskId),
+      () => projects.updateProject(zed, projectId, { name: "x", description: "", color: "teal" }),
+      () => projects.setProjectArchived(zed, projectId, true),
+    ];
+    for (const attempt of attempts) await expect(attempt()).rejects.toThrow("not found");
+    expect((await tasks.getTaskDetail(ana, taskId)).task.title).toBe("Secret");
+  });
+
+  it("only assigns tasks to members of the team", async () => {
+    await expect(add("T", "todo", "zed")).rejects.toThrow("isn't a member");
+    const taskId = await add("T");
+    await expect(tasks.updateTask(ana, taskId, { assigneeId: "zed" })).rejects.toThrow("isn't a member");
+  });
+});
+
+describe("notifications", () => {
+  it("tells the assignee about a new assignment, but not when you assign yourself", async () => {
+    const { notifications: created } = await tasks.createTask(ana, {
+      projectId, title: "T", status: "todo", assigneeId: "ben",
+    });
+    expect(recipients(created)).toEqual(["task_assigned:ben"]);
+    const taskId = created[0].taskId;
+    expect(recipients(await tasks.updateTask(ana, taskId, { assigneeId: "ana" }))).toEqual([]);
+    expect(recipients(await tasks.updateTask(ana, taskId, { assigneeId: "cai" }))).toEqual(["task_assigned:cai"]);
+    expect(recipients(await tasks.updateTask(ana, taskId, { assigneeId: "cai" }))).toEqual([]);
+  });
+
+  it("tells the assignee and the creator about a status change, never the person who made it", async () => {
+    const taskId = await add("T", "todo", "ben");
+    expect(recipients(await tasks.updateTask(ben, taskId, { status: "review" }))).toEqual(["status_changed:ana"]);
+    expect(recipients(await tasks.moveTask(cai, taskId, "done", null))).toEqual(["status_changed:ana", "status_changed:ben"]);
+    expect(await tasks.moveTask(cai, taskId, "done", null)).toEqual([]);
+    expect(await tasks.updateTask(cai, taskId, { title: "New", priority: "high" })).toEqual([]);
+  });
+
+  it("tells everyone in the conversation about a comment, except its author", async () => {
+    const taskId = await add("T", "todo", "ben");
+    expect(recipients(await tasks.addComment(cai, taskId, "Hi"))).toEqual(["comment_added:ana", "comment_added:ben"]);
+    expect(recipients(await tasks.addComment(ben, taskId, "Hey"))).toEqual(["comment_added:ana", "comment_added:cai"]);
+  });
+
+  it("counts unread per person and marks one or all read", async () => {
+    const taskId = await add("T", "todo", "ben");
+    await tasks.addComment(ana, taskId, "One");
+    await tasks.addComment(ana, taskId, "Two");
+    const feed = await notifications.getNotificationFeed(ben);
+    expect(feed.unreadCount).toBe(3);
+    expect(feed.items.map((i) => i.data.excerpt)).toEqual(["Two", "One", undefined]);
+    await notifications.markNotificationsRead(ana, feed.items[0].id);
+    expect((await notifications.getNotificationFeed(ben)).unreadCount).toBe(3);
+    await notifications.markNotificationsRead(ben, feed.items[0].id);
+    expect((await notifications.getNotificationFeed(ben)).unreadCount).toBe(2);
+    await notifications.markNotificationsRead(ben);
+    expect((await notifications.getNotificationFeed(ben)).unreadCount).toBe(0);
+  });
+});
+
+describe("email", () => {
+  it("skips people who turned email alerts off and still notifies them in the app", async () => {
+    const taskId = await add("T", "todo", "ben");
+    expect(await notifications.getEmailAlerts("ben")).toBe(true);
+    await notifications.setEmailAlerts("ben", false);
+    expect(await notifications.getEmailAlerts("ben")).toBe(false);
+
+    await sendNotificationEmails(await tasks.addComment(cai, taskId, "Hi"));
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0].map((m: { to: string }) => m.to)).toEqual(["ana@example.com"]);
+    expect((await notifications.getNotificationFeed(ben)).items[0].type).toBe("comment_added");
+
+    await notifications.setEmailAlerts("ben", true);
+    await sendNotificationEmails(await tasks.addComment(ana, taskId, "Hi"));
+    expect(send.mock.calls[1][0].map((m: { to: string }) => m.to).sort()).toEqual(["ben@example.com", "cai@example.com"]);
+  });
+
+  it("never throws when Resend fails or isn't configured", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { notifications: rows } = await tasks.createTask(ana, { projectId, title: "T", status: "todo", assigneeId: "ben" });
+    send.mockRejectedValueOnce(new Error("down"));
+    await sendNotificationEmails(rows);
+    vi.stubEnv("RESEND_API_KEY", "");
+    await sendNotificationEmails(rows);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("escapes what people typed and links to the task", () => {
+    const email = renderEmail(
+      { type: "comment_added", orgId: "org_a", taskId: "t1", data: { actorName: "<b>Ana", excerpt: "<script>" } },
+      { title: "A & B\nC", projectId: "p1", projectName: "P" },
+    );
+    expect(email.html).not.toMatch(/<script>|<b>Ana/);
+    expect(email.html).toContain("https://app.example.com/go/org_a/p1/t1");
+    expect(email.subject).toBe("<b>Ana commented on a task: A & B C");
+  });
+});
+
+describe("board order", () => {
+  it("places cards at the top, between others and at the end", async () => {
+    const a = await add("A");
+    const b = await add("B");
+    const c = await add("C");
+    await tasks.moveTask(ana, c, "todo", null);
+    expect(await column("todo")).toEqual(["C", "A", "B"]);
+    await tasks.moveTask(ana, b, "todo", c);
+    expect(await column("todo")).toEqual(["C", "B", "A"]);
+    await tasks.moveTask(ana, a, "done", null);
+    await tasks.updateTask(ana, c, { status: "done" });
+    expect(await column("done")).toEqual(["A", "C"]);
+  });
+
+  it("keeps the order after many moves into the same gap", async () => {
+    const first = await add("First");
+    const others = [await add("X"), await add("Y")];
+    await add("Last");
+    for (let i = 0; i < 80; i++) await tasks.moveTask(ana, others[i % 2], "todo", first);
+    expect(await column("todo")).toEqual(["First", "Y", "X", "Last"]);
+  });
+});
+
+it("deletes a task together with its subtasks, comments and notifications", async () => {
+  const taskId = await add("T", "todo", "ben");
+  await tasks.addSubtask(ana, taskId, "S");
+  await tasks.addComment(ana, taskId, "C");
+  await tasks.deleteTask(ana, taskId);
+  for (const table of [schema.subtasks, schema.comments, schema.notifications]) {
+    expect(await db.select().from(table).where(eq(table.taskId, taskId))).toEqual([]);
+  }
+});
