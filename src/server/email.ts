@@ -22,7 +22,10 @@ export function renderEmail(
 ) {
   const base = appUrl();
   const url = `${base}/go/${row.orgId}/${task.projectId}/${row.taskId}`;
-  const summary = `${row.data.actorName} ${describeNotification(row.type, row.data)}`;
+  // People without a name in Clerk are shown by email address. Spam filters treat an
+  // address in the subject that isn't the sender's as phishing, so keep only "pjw".
+  const actor = row.data.actorName.replace(/^([^\s@]+)@\S+$/, "$1");
+  const summary = `${actor} ${describeNotification(row.type, row.data)}`;
   const quote = row.data.excerpt;
   const subject = `${summary}: ${task.title}`.replace(/\s+/g, " ").slice(0, 200);
   return {
