@@ -29,6 +29,7 @@ let session: { userId: string; orgId: string } | null = null;
 vi.mock("@/server/auth", () => ({ getOrgContext: async () => session }));
 
 const projects = await import("@/server/services/projects");
+const { groupByDue } = await import("@/lib/my-tasks");
 const tasks = await import("@/server/services/tasks");
 const notifications = await import("@/server/services/notifications");
 const attachments = await import("@/server/services/attachments");
@@ -333,6 +334,42 @@ describe("files", () => {
     vi.stubEnv("BLOB_STORE_ID", "");
     vi.stubEnv("BLOB_READ_WRITE_TOKEN", "");
     await expect(attachments.startUpload(ana, { taskId: await add("T"), ...input })).rejects.toThrow("isn't set up");
+  });
+});
+
+describe("my tasks", () => {
+  it("lists only the caller's unfinished tasks, from every active project of the team", async () => {
+    const other = await projects.createProject(ana, { name: "Other", description: "", color: "rose" });
+    const archived = await projects.createProject(ana, { name: "Old", description: "", color: "teal" });
+    await add("Mine", "review", "ben");
+    await add("Finished", "done", "ben");
+    await add("Someone else's", "todo", "cai");
+    await add("Unassigned");
+    for (const project of [other, archived]) {
+      await tasks.createTask(ana, { projectId: project.id, title: `In ${project.name}`, status: "todo", assigneeId: "ben" });
+    }
+    await projects.setProjectArchived(ana, archived.id, true);
+
+    const mine = await tasks.listMyTasks(ben);
+    expect(mine.map((t) => [t.title, t.projectName, t.projectColor])).toEqual([
+      ["Mine", "P", "teal"],
+      ["In Other", "Other", "rose"],
+    ]);
+    expect(await tasks.listMyTasks({ userId: "ben", orgId: "org_b" })).toEqual([]);
+  });
+
+  it("groups by due date, then puts the most urgent first", () => {
+    const task = (dueDate: string | null, priority: "low" | "urgent" = "low") => ({ dueDate, priority });
+    const groups = groupByDue(
+      [task(null), task("2027-01-06"), task("2026-12-30"), task("2026-12-30", "urgent"), task("2027-01-05"), task("2026-12-28")],
+      "2026-12-29",
+    );
+    expect(groups).toEqual([
+      { label: "Overdue", tasks: [task("2026-12-28")] },
+      { label: "Next 7 days", tasks: [task("2026-12-30", "urgent"), task("2026-12-30"), task("2027-01-05")] },
+      { label: "Later", tasks: [task("2027-01-06")] },
+      { label: "No due date", tasks: [task(null)] },
+    ]);
   });
 });
 

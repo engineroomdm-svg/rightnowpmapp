@@ -1,28 +1,19 @@
 "use client";
 
 import { useSearchParams } from "next/navigation";
-import { startTransition, useOptimistic, useTransition } from "react";
+import { startTransition, useTransition } from "react";
 import { toast } from "sonner";
-import { useSWRConfig } from "swr";
 import { setProjectArchived } from "@/actions/projects";
-import { createTask, deleteTask, moveTask, updateTask } from "@/actions/tasks";
+import { createTask, moveTask } from "@/actions/tasks";
 import type { Status } from "@/lib/constants";
-import { taskKey } from "@/lib/fetcher";
 import type { Member, ProjectItem, TaskItem } from "@/lib/types";
 import { QuickAdd } from "./quick-add";
 import { TaskBoard } from "./task-board";
-import { TaskDrawer, type TaskPatch } from "./task-drawer";
+import { TaskDrawer } from "./task-drawer";
 import { TaskList } from "./task-list";
 import { Button } from "./ui/button";
 import { Tabs, TabsList, TabsTrigger } from "./ui/tabs";
-
-/** Updates the URL without a server round trip; useSearchParams picks it up. */
-function setParam(name: string, value: string | null, mode: "push" | "replace") {
-  const url = new URL(window.location.href);
-  if (value) url.searchParams.set(name, value);
-  else url.searchParams.delete(name);
-  window.history[mode === "push" ? "pushState" : "replaceState"](null, "", url);
-}
+import { setParam, useTaskChanges } from "./use-task-changes";
 
 function placeAfter(tasks: TaskItem[], taskId: string, status: Status, afterTaskId: string | null) {
   const moving = tasks.find((task) => task.id === taskId);
@@ -46,17 +37,8 @@ export function ProjectWorkspace({
 }) {
   const params = useSearchParams();
   const view = params.get("view") === "board" ? "board" : "list";
-  const openTaskId = params.get("task");
-  const { mutate } = useSWRConfig();
   const [restoring, startRestore] = useTransition();
-  // Shows changes at once, and falls back to the saved tasks if one fails.
-  const [tasks, change] = useOptimistic(
-    savedTasks,
-    (current, update: (tasks: TaskItem[]) => TaskItem[]) => update(current),
-  );
-
-  const open = (taskId: string) => setParam("task", taskId, "push");
-  const close = () => setParam("task", null, "replace");
+  const { tasks, change, openTaskId, open, close, update, remove } = useTaskChanges(savedTasks);
 
   const add = async (title: string, status: Status = "todo") => {
     const result = await createTask({ projectId: project.id, title, status });
@@ -64,28 +46,11 @@ export function ProjectWorkspace({
     return result.ok;
   };
 
-  const update = (taskId: string, patch: TaskPatch) =>
-    startTransition(async () => {
-      change((list) => list.map((task) => (task.id === taskId ? { ...task, ...patch } : task)));
-      const result = await updateTask({ taskId, patch });
-      if (result.ok) await mutate(taskKey(taskId), result.data, { revalidate: false });
-      else toast.error(result.error);
-    });
-
   const move = (taskId: string, status: Status, afterTaskId: string | null) =>
     startTransition(async () => {
       change((list) => placeAfter(list, taskId, status, afterTaskId));
       const result = await moveTask({ taskId, status, afterTaskId });
       if (!result.ok) toast.error(result.error);
-    });
-
-  const remove = (taskId: string) =>
-    startTransition(async () => {
-      close();
-      change((list) => list.filter((task) => task.id !== taskId));
-      const result = await deleteTask({ taskId });
-      if (result.ok) toast.success("Task deleted");
-      else toast.error(result.error);
     });
 
   const restore = () =>

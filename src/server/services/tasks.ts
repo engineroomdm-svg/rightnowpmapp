@@ -1,9 +1,9 @@
 import "server-only";
-import { and, asc, count, eq, inArray, isNotNull, max, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNotNull, isNull, max, ne, sql } from "drizzle-orm";
 import { getDb, type Db } from "@/db";
 import { attachments, comments, projects, subtasks, tasks } from "@/db/schema";
 import type { Priority, Status } from "@/lib/constants";
-import type { Member, TaskDetail, TaskItem } from "@/lib/types";
+import type { Member, MyTaskItem, TaskDetail, TaskItem } from "@/lib/types";
 import type { OrgContext } from "../auth";
 import { AppError, NotFoundError } from "../errors";
 import { getMembers } from "../members";
@@ -143,6 +143,29 @@ export async function listTasks(ctx: OrgContext, projectId: string): Promise<Tas
     .where(and(eq(tasks.projectId, projectId), eq(tasks.orgId, ctx.orgId)))
     .orderBy(asc(tasks.position), asc(tasks.createdAt));
   return toItems(rows);
+}
+
+/** The caller's unfinished tasks across every project that isn't archived. */
+export async function listMyTasks(ctx: OrgContext): Promise<MyTaskItem[]> {
+  const rows = await getDb()
+    .select({ task: tasks, projectName: projects.name, projectColor: projects.color })
+    .from(tasks)
+    .innerJoin(projects, eq(projects.id, tasks.projectId))
+    .where(
+      and(
+        eq(tasks.orgId, ctx.orgId),
+        eq(tasks.assigneeId, ctx.userId),
+        ne(tasks.status, "done"),
+        isNull(projects.archivedAt),
+      ),
+    )
+    .orderBy(asc(tasks.createdAt));
+  const items = await toItems(rows.map((row) => row.task));
+  return items.map((item, i) => ({
+    ...item,
+    projectName: rows[i].projectName,
+    projectColor: rows[i].projectColor,
+  }));
 }
 
 /** Task counts per project, for the overview page. */
