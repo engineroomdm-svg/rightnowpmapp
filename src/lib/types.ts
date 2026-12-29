@@ -26,6 +26,9 @@ export type TaskItem = {
   commentCount: number;
 };
 
+/** A task on the My Tasks page, which mixes projects. */
+export type MyTaskItem = TaskItem & { projectName: string; projectColor: ProjectColor };
+
 export type SubtaskItem = { id: string; title: string; completed: boolean };
 export type CommentItem = { id: string; authorId: string; body: string; createdAt: string };
 

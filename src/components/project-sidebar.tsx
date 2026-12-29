@@ -7,6 +7,7 @@ import {
   ChevronRightIcon,
   EllipsisIcon,
   LayoutListIcon,
+  ListTodoIcon,
   PencilIcon,
   PlusIcon,
   SettingsIcon,
@@ -64,12 +65,24 @@ export function ProjectSidebar({
           afterLeaveOrganizationUrl="/select-organization"
         />
       </div>
-      <nav aria-label="Projects" className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-3">
+      <nav aria-label="Main" className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-3">
         <Link
           href="/"
           onClick={onNavigate}
           aria-current={pathname === "/" ? "page" : undefined}
           className={cn(rowClass, "flex-none", pathname === "/" && "bg-sidebar-accent font-medium")}
+        >
+          <ListTodoIcon className="size-4 text-muted-foreground" /> My Tasks
+        </Link>
+        <Link
+          href="/projects"
+          onClick={onNavigate}
+          aria-current={pathname === "/projects" ? "page" : undefined}
+          className={cn(
+            rowClass,
+            "flex-none",
+            pathname === "/projects" && "bg-sidebar-accent font-medium",
+          )}
         >
           <LayoutListIcon className="size-4 text-muted-foreground" /> All projects
         </Link>

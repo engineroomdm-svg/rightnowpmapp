@@ -9,7 +9,7 @@ export default function NotFound() {
         It may belong to another team. Use the menu at the top of the sidebar to switch teams.
       </p>
       <Button asChild variant="outline">
-        <Link href="/">See all projects</Link>
+        <Link href="/projects">See all projects</Link>
       </Button>
     </div>
   );
