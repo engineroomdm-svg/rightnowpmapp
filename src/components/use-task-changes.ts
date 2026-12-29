@@ -5,8 +5,9 @@ import { startTransition, useOptimistic } from "react";
 import { toast } from "sonner";
 import { useSWRConfig } from "swr";
 import { deleteTask, updateTask } from "@/actions/tasks";
+import { taskKey } from "@/lib/fetcher";
 import type { TaskItem } from "@/lib/types";
-import { taskKey, type TaskPatch } from "./task-drawer";
+import type { TaskPatch } from "./task-drawer";
 
 /** Updates the URL without a server round trip; useSearchParams picks it up. */
 export function setParam(name: string, value: string | null, mode: "push" | "replace") {

@@ -4,6 +4,7 @@ import {
   doublePrecision,
   foreignKey,
   index,
+  integer,
   jsonb,
   pgEnum,
   pgTable,
@@ -114,6 +115,32 @@ export const comments = pgTable(
       foreignColumns: [tasks.id, tasks.orgId],
     }).onDelete("cascade"),
     index("comments_task_idx").on(t.taskId, t.createdAt),
+  ],
+);
+
+/** The files themselves are in Vercel Blob, at the path from `blobPath`. */
+export const attachments = pgTable(
+  "attachments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: text("org_id").notNull(),
+    taskId: uuid("task_id").notNull(),
+    name: text("name").notNull(),
+    contentType: text("content_type").notNull(),
+    size: integer("size").notNull(),
+    uploadedBy: text("uploaded_by").notNull(),
+    /** Null until the browser has finished sending the file. */
+    uploadedAt: timestamp("uploaded_at", { withTimezone: true }),
+    createdAt,
+  },
+  (t) => [
+    foreignKey({
+      name: "attachments_task_fk",
+      columns: [t.taskId, t.orgId],
+      foreignColumns: [tasks.id, tasks.orgId],
+    }).onDelete("cascade"),
+    index("attachments_task_idx").on(t.taskId, t.uploadedAt),
+    index("attachments_org_idx").on(t.orgId, t.createdAt),
   ],
 );
 

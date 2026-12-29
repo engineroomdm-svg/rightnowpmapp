@@ -32,3 +32,6 @@ export const PROJECT_COLOR_CLASSES: Record<ProjectColor, string> = {
 
 export const NOTIFICATION_TYPES = ["task_assigned", "status_changed", "comment_added"] as const;
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
+
+/** Every download passes through the app, so very large files don't fit. */
+export const MAX_FILE_SIZE = 100 * 1024 * 1024;
