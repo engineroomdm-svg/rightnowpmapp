@@ -1,6 +1,6 @@
 "use client";
 
-import { OrganizationSwitcher } from "@clerk/nextjs";
+import { OrganizationSwitcher, useAuth } from "@clerk/nextjs";
 import {
   ArchiveIcon,
   ArchiveRestoreIcon,
@@ -8,6 +8,7 @@ import {
   EllipsisIcon,
   LayoutListIcon,
   ListTodoIcon,
+  MailIcon,
   PencilIcon,
   PlusIcon,
   SettingsIcon,
@@ -20,6 +21,7 @@ import { setProjectArchived } from "@/actions/projects";
 import { PROJECT_COLOR_CLASSES } from "@/lib/constants";
 import type { ProjectItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { PendingInvites } from "./pending-invites";
 import { ProjectDialog } from "./project-dialog";
 import { Button } from "./ui/button";
 import {
@@ -40,6 +42,7 @@ export function ProjectSidebar({
   onNavigate?: () => void;
 }) {
   const pathname = usePathname();
+  const { orgRole } = useAuth();
   const [dialog, setDialog] = useState<{ project?: ProjectItem } | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const active = projects.filter((project) => !project.archivedAt);
@@ -63,7 +66,17 @@ export function ProjectSidebar({
           afterSelectOrganizationUrl="/"
           afterCreateOrganizationUrl="/"
           afterLeaveOrganizationUrl="/select-organization"
-        />
+        >
+          {orgRole === "org:admin" && (
+            <OrganizationSwitcher.OrganizationProfilePage
+              label="Pending invites"
+              url="pending-invites"
+              labelIcon={<MailIcon className="size-4" />}
+            >
+              <PendingInvites />
+            </OrganizationSwitcher.OrganizationProfilePage>
+          )}
+        </OrganizationSwitcher>
       </div>
       <nav aria-label="Main" className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-3">
         <Link

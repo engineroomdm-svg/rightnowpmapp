@@ -4,16 +4,11 @@ import { Resend } from "resend";
 import { getDb } from "@/db";
 import { projects, tasks } from "@/db/schema";
 import { describeNotification } from "@/lib/notification-text";
+import { appUrl } from "./app-url";
 import { getEmailAddresses } from "./members";
 import { getEmailOptOuts, type NotificationRow } from "./services/notifications";
 
 const BATCH_SIZE = 100;
-
-function appUrl() {
-  if (process.env.APP_URL) return process.env.APP_URL.replace(/\/+$/, "");
-  const vercel = process.env.VERCEL_PROJECT_PRODUCTION_URL;
-  return vercel ? `https://${vercel}` : "http://localhost:3000";
-}
 
 const escapeHtml = (value: string) =>
   value.replace(

@@ -1,5 +1,6 @@
 import { PGlite } from "@electric-sql/pglite";
 import { eq } from "drizzle-orm";
+import { NextRequest } from "next/server";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -26,13 +27,22 @@ vi.mock("resend", () => ({
 const blob = vi.hoisted(() => ({ del: vi.fn(), head: vi.fn(), get: vi.fn(), issueSignedToken: vi.fn() }));
 vi.mock("@vercel/blob", () => ({ ...blob, BlobNotFoundError: class extends Error {} }));
 let session: { userId: string; orgId: string } | null = null;
-vi.mock("@/server/auth", () => ({ getOrgContext: async () => session }));
+let admin = true;
+vi.mock("@/server/auth", () => ({ getOrgContext: async () => session, isOrgAdmin: async () => admin }));
+const invites = vi.hoisted(() => ({
+  getOrganizationInvitation: vi.fn(),
+  revokeOrganizationInvitation: vi.fn(),
+  createOrganizationInvitation: vi.fn(),
+}));
+vi.mock("@clerk/nextjs/server", () => ({ clerkClient: async () => ({ organizations: invites }) }));
 
 const projects = await import("@/server/services/projects");
 const { groupByDue } = await import("@/lib/my-tasks");
 const tasks = await import("@/server/services/tasks");
 const notifications = await import("@/server/services/notifications");
 const attachments = await import("@/server/services/attachments");
+const { sendInvitationReminder } = await import("@/server/services/invitations");
+const { GET: acceptInvitation } = await import("@/app/accept-invitation/route");
 const { GET: openFile } = await import("@/app/api/attachments/[id]/route");
 const { POST: signFile } = await import("@/app/api/attachments/upload/route");
 const { renderEmail, sendNotificationEmails } = await import("@/server/email");
@@ -334,6 +344,64 @@ describe("files", () => {
     vi.stubEnv("BLOB_STORE_ID", "");
     vi.stubEnv("BLOB_READ_WRITE_TOKEN", "");
     await expect(attachments.startUpload(ana, { taskId: await add("T"), ...input })).rejects.toThrow("isn't set up");
+  });
+});
+
+describe("invite reminders", () => {
+  const invitation = {
+    id: "orginv_1", emailAddress: "new@example.com", role: "org:member", status: "pending",
+    publicMetadata: {}, privateMetadata: {},
+  };
+  beforeEach(() => {
+    admin = true;
+    for (const mock of Object.values(invites)) mock.mockReset();
+    invites.getOrganizationInvitation.mockResolvedValue(invitation);
+  });
+
+  it("replaces the invite with a new one that leads into the app", async () => {
+    await sendInvitationReminder(ana, "orginv_1");
+    expect(invites.getOrganizationInvitation).toHaveBeenCalledWith({ organizationId: "org_a", invitationId: "orginv_1" });
+    expect(invites.revokeOrganizationInvitation).toHaveBeenCalledWith({
+      organizationId: "org_a", invitationId: "orginv_1", requestingUserId: "ana",
+    });
+    expect(invites.createOrganizationInvitation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: "org_a", emailAddress: "new@example.com", role: "org:member", inviterUserId: "ana",
+        redirectUrl: "https://app.example.com/accept-invitation",
+      }),
+    );
+    expect(invites.revokeOrganizationInvitation.mock.invocationCallOrder[0]).toBeLessThan(
+      invites.createOrganizationInvitation.mock.invocationCallOrder[0],
+    );
+  });
+
+  it("refuses people who aren't admins, and invites that were already used", async () => {
+    admin = false;
+    await expect(sendInvitationReminder(ben, "orginv_1")).rejects.toThrow("Only team admins");
+    expect(invites.getOrganizationInvitation).not.toHaveBeenCalled();
+    admin = true;
+    invites.getOrganizationInvitation.mockResolvedValue({ ...invitation, status: "accepted" });
+    await expect(sendInvitationReminder(ana, "orginv_1")).rejects.toThrow("no longer pending");
+    expect(invites.revokeOrganizationInvitation).not.toHaveBeenCalled();
+  });
+
+  it("keeps the old invite when cancelling fails, and says so when only the new one fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    invites.revokeOrganizationInvitation.mockRejectedValueOnce(new Error("down"));
+    await expect(sendInvitationReminder(ana, "orginv_1")).rejects.toThrow("down");
+    expect(invites.createOrganizationInvitation).not.toHaveBeenCalled();
+    invites.createOrganizationInvitation.mockRejectedValueOnce(new Error("limit"));
+    await expect(sendInvitationReminder(ana, "orginv_1")).rejects.toThrow("Invite new@example.com again");
+  });
+
+  it("sends each invited person to the right page with their ticket", () => {
+    const land = (status: string) =>
+      acceptInvitation(
+        new NextRequest(`https://app.example.com/accept-invitation?__clerk_ticket=t&__clerk_status=${status}`),
+      ).headers.get("location");
+    expect(land("sign_up")).toBe("https://app.example.com/sign-up?__clerk_ticket=t&__clerk_status=sign_up");
+    expect(land("sign_in")).toBe("https://app.example.com/sign-in?__clerk_ticket=t&__clerk_status=sign_in");
+    expect(land("complete")).toBe("https://app.example.com/");
   });
 });
 
