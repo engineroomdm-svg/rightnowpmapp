@@ -1,8 +1,8 @@
 # RightNow Projects
 
-Team projects and tasks: list and board views, a task drawer with subtasks and comments, and in-app and email notifications.
+Team projects and tasks: list and board views, a task drawer with subtasks, files and comments, and in-app and email notifications.
 
-Next.js 16 (App Router), Tailwind CSS, shadcn/ui, Clerk Organizations, PostgreSQL with Drizzle, dnd-kit, Resend. Needs Node 22 or later.
+Next.js 16 (App Router), Tailwind CSS, shadcn/ui, Clerk Organizations, PostgreSQL with Drizzle, dnd-kit, Resend, Vercel Blob. Needs Node 22 or later.
 
 ## Set up
 
@@ -51,7 +51,20 @@ On Supabase, also turn off the **Data API** in the project's Data API settings. 
 
 Without these two values the app works but sends no email.
 
-### 5. Run it
+### 5. File storage
+
+Files on tasks are kept in Vercel Blob. Create the store from the Vercel project, so do this after the first deploy:
+
+1. In the project, open **Storage**, select **Create Storage**, choose **Blob**, and select **Continue**.
+2. Set the access to **Private**. This can't be changed later, and uploads fail with a public store.
+3. Leave the custom prefix empty and select **Create**. Vercel connects the store to the project.
+4. Redeploy.
+
+To attach files while running the app on your computer, also select **Add a read-write token env var to this connection**, and copy `BLOB_READ_WRITE_TOKEN` into `.env.local`.
+
+Without a store the app works, but attaching a file shows a message that storage isn't set up.
+
+### 6. Run it
 
 ```bash
 npm run dev
@@ -102,11 +115,17 @@ After changing an environment variable, redeploy for it to take effect.
 
 The person who made the change is never notified. Each person can turn off emails under **Settings**; notifications in the app stay on. Emails are sent once, right after the change is saved. If Resend fails, the error is in the Vercel logs and the email isn't retried, but the notification in the app is always there.
 
+## Files
+
+Anyone in the team can attach files of up to 100 MB to a task, and open or delete them. The browser sends a file straight to the private store. Opening one goes through `/api/attachments/[id]`, which checks the team first, so a link is no use to anyone outside it. Images, PDFs, plain text, audio and video open in the browser, and everything else downloads.
+
+Deleting a file or its task deletes the stored file too. Uploads that never finished are cleared the next time someone in the team attaches a file, once they are a day old.
+
 ## Work on the code
 
 | Command | What it does |
 | --- | --- |
-| `npm test` | Tests team isolation, notifications, emails and board order in an in-memory Postgres |
+| `npm test` | Tests team isolation, files, notifications, emails and board order in an in-memory Postgres |
 | `npm run typecheck`, `npm run lint` | Static checks |
 | `npm run db:generate` | Creates a migration after you change `src/db/schema.ts` |
 
