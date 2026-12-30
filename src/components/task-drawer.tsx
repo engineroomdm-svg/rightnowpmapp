@@ -4,11 +4,11 @@ import { ChevronDownIcon, Trash2Icon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import useSWR from "swr";
-import { addComment, addSubtask, deleteSubtask, updateSubtask } from "@/actions/tasks";
+import { addComment, addSubtask, deleteComment, deleteSubtask, updateSubtask } from "@/actions/tasks";
 import { PRIORITIES, STATUSES, type Priority, type Status } from "@/lib/constants";
 import { timeAgo } from "@/lib/dates";
 import { fetcher, FetchError, taskKey } from "@/lib/fetcher";
-import type { ActionResult, Member, TaskDetail, TaskItem } from "@/lib/types";
+import type { ActionResult, CommentItem, Member, TaskDetail, TaskItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { AssigneeAvatars, assigneeLabel, assigneeNames } from "./assignees";
 import { MemberAvatar } from "./member-avatar";
@@ -468,6 +468,8 @@ function Comments({
 }) {
   const [body, setBody] = useState("");
   const [sending, setSending] = useState(false);
+  const [deleting, setDeleting] = useState<CommentItem | null>(null);
+  const [confirming, setConfirming] = useState(false);
 
   const submit = async () => {
     if (!body.trim() || sending) return;
@@ -494,6 +496,20 @@ function Comments({
                 </p>
                 <p className="mt-0.5 break-words whitespace-pre-wrap">{comment.body}</p>
               </div>
+              {comment.canDelete && (
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  className="-mt-1 text-muted-foreground"
+                  aria-label={`Delete comment by ${author?.name ?? "Former member"}`}
+                  onClick={() => {
+                    setDeleting(comment);
+                    setConfirming(true);
+                  }}
+                >
+                  <Trash2Icon />
+                </Button>
+              )}
             </li>
           );
         })}
@@ -521,6 +537,36 @@ function Comments({
           Comment
         </Button>
       </form>
+
+      <AlertDialog open={confirming} onOpenChange={setConfirming}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this comment?</AlertDialogTitle>
+            <AlertDialogDescription>
+              It will be deleted for the whole team. This can&apos;t be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => {
+                if (!deleting) return;
+                const { id } = deleting;
+                void save(
+                  () => deleteComment({ commentId: id }),
+                  (current) => ({
+                    ...current,
+                    comments: current.comments.filter((c) => c.id !== id),
+                  }),
+                );
+              }}
+            >
+              Delete comment
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </section>
   );
 }

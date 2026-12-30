@@ -1,10 +1,10 @@
 import "server-only";
 import { and, asc, count, eq, inArray, isNotNull, isNull, max, ne, sql } from "drizzle-orm";
 import { getDb, type Db } from "@/db";
-import { attachments, comments, projects, subtasks, taskAssignees, tasks } from "@/db/schema";
+import { attachments, comments, notifications, projects, subtasks, taskAssignees, tasks } from "@/db/schema";
 import type { Priority, Status } from "@/lib/constants";
 import type { Member, MyTaskItem, TaskDetail, TaskItem } from "@/lib/types";
-import type { OrgContext } from "../auth";
+import { isOrgAdmin, type OrgContext } from "../auth";
 import { AppError, NotFoundError } from "../errors";
 import { getMembers } from "../members";
 import { insertNotifications, type NotificationRow } from "./notifications";
@@ -228,7 +228,7 @@ export async function countTasks(ctx: OrgContext) {
 export async function getTaskDetail(ctx: OrgContext, taskId: string): Promise<TaskDetail> {
   const db = getDb();
   const row = await findTask(ctx, taskId);
-  const [[task], subtaskRows, commentRows, attachmentRows] = await Promise.all([
+  const [[task], subtaskRows, commentRows, attachmentRows, admin] = await Promise.all([
     toItems([row]),
     db.select().from(subtasks).where(eq(subtasks.taskId, taskId)).orderBy(asc(subtasks.createdAt)),
     db.select().from(comments).where(eq(comments.taskId, taskId)).orderBy(asc(comments.createdAt)),
@@ -237,6 +237,7 @@ export async function getTaskDetail(ctx: OrgContext, taskId: string): Promise<Ta
       .from(attachments)
       .where(and(eq(attachments.taskId, taskId), isNotNull(attachments.uploadedAt)))
       .orderBy(asc(attachments.uploadedAt)),
+    isOrgAdmin(),
   ]);
   return {
     task,
@@ -246,6 +247,7 @@ export async function getTaskDetail(ctx: OrgContext, taskId: string): Promise<Ta
       authorId,
       body,
       createdAt: createdAt.toISOString(),
+      canDelete: admin || authorId === ctx.userId,
     })),
     attachments: attachmentRows.map(({ id, name, contentType, size, uploadedBy, uploadedAt }) => ({
       id,
@@ -438,5 +440,33 @@ export async function addComment(
         }),
       ),
     );
+  });
+}
+
+/** For the comment's author and team admins. Tells nobody. */
+export async function deleteComment(ctx: OrgContext, commentId: string): Promise<string> {
+  const admin = await isOrgAdmin();
+  return getDb().transaction(async (tx) => {
+    const target = and(eq(comments.id, commentId), eq(comments.orgId, ctx.orgId));
+    const [comment] = await tx.select().from(comments).where(target).for("update");
+    if (!comment) throw new NotFoundError("Comment not found.");
+    if (!admin && comment.authorId !== ctx.userId) {
+      throw new AppError("Only the person who wrote a comment or a team admin can delete it.");
+    }
+    // The alerts quote the comment, so they go too. They were saved in the same
+    // transaction as the comment, which gives them exactly the same time.
+    await tx.delete(notifications).where(
+      and(
+        eq(notifications.taskId, comment.taskId),
+        eq(notifications.type, "comment_added"),
+        eq(notifications.actorId, comment.authorId),
+        eq(
+          notifications.createdAt,
+          tx.select({ createdAt: comments.createdAt }).from(comments).where(target),
+        ),
+      ),
+    );
+    await tx.delete(comments).where(target);
+    return comment.taskId;
   });
 }

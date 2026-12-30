@@ -40,6 +40,7 @@ const taskIdSchema = z.object({ taskId: z.uuid() });
 const addSubtaskSchema = z.object({ taskId: z.uuid(), title: subtaskTitle });
 const updateSubtaskSchema = z.object({ subtaskId: z.uuid(), completed: z.boolean() });
 const subtaskIdSchema = z.object({ subtaskId: z.uuid() });
+const commentIdSchema = z.object({ commentId: z.uuid() });
 const commentSchema = z.object({
   taskId: z.uuid(),
   body: z.string().trim().min(1, "Write a comment first.").max(5000, "Keep the comment under 5,000 characters."),
@@ -105,4 +106,10 @@ export async function addComment(input: z.input<typeof commentSchema>) {
     emailLater(await tasks.addComment(ctx, taskId, body));
     return tasks.getTaskDetail(ctx, taskId);
   });
+}
+
+export async function deleteComment(input: z.input<typeof commentIdSchema>) {
+  return runAction(commentIdSchema, input, async (ctx, { commentId }) =>
+    tasks.getTaskDetail(ctx, await tasks.deleteComment(ctx, commentId)),
+  );
 }

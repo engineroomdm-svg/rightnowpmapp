@@ -4,7 +4,7 @@ import { eq } from "drizzle-orm";
 import { NextRequest } from "next/server";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as schema from "@/db/schema";
 import type { Status } from "@/lib/constants";
 
@@ -474,6 +474,47 @@ describe("invite reminders", () => {
     expect(land("sign_up")).toBe("https://app.example.com/sign-up?__clerk_ticket=t&__clerk_status=sign_up");
     expect(land("sign_in")).toBe("https://app.example.com/sign-in?__clerk_ticket=t&__clerk_status=sign_in");
     expect(land("complete")).toBe("https://app.example.com/");
+  });
+});
+
+describe("deleting comments", () => {
+  afterEach(() => {
+    admin = true;
+  });
+
+  it("lets authors delete their own and admins delete anyone's", async () => {
+    const taskId = await add("T");
+    for (const body of ["one", "two"]) await tasks.addComment(ben, taskId, body);
+    const [one, two] = (await tasks.getTaskDetail(ana, taskId)).comments;
+
+    admin = false;
+    const allowed = async (ctx: typeof ana) =>
+      (await tasks.getTaskDetail(ctx, taskId)).comments.map((c) => c.canDelete);
+    expect(await allowed(cai)).toEqual([false, false]);
+    expect(await allowed(ben)).toEqual([true, true]);
+    await expect(tasks.deleteComment(cai, one.id)).rejects.toThrow("Only the person who wrote");
+    expect(await tasks.deleteComment(ben, one.id)).toBe(taskId);
+
+    admin = true;
+    await expect(tasks.deleteComment(zed, two.id)).rejects.toThrow("not found");
+    expect((await tasks.getTaskDetail(ana, taskId)).comments.map((c) => c.body)).toEqual(["two"]);
+    await tasks.deleteComment(ana, two.id);
+    expect((await tasks.getTaskDetail(ana, taskId)).comments).toEqual([]);
+    await expect(tasks.deleteComment(ana, two.id)).rejects.toThrow("not found");
+  });
+
+  it("sends no alert, and takes back only the alerts that quote the comment", async () => {
+    const taskId = await add("T", "todo", "cai");
+    await tasks.addComment(ben, taskId, "keep");
+    await tasks.addComment(ben, taskId, "remove");
+    const { comments } = await tasks.getTaskDetail(ben, taskId);
+    await tasks.deleteComment(ana, comments[1].id);
+
+    const left = await db.select().from(schema.notifications);
+    expect(left.filter((n) => n.type === "comment_added").map((n) => `${n.recipientId}:${n.data.excerpt}`).sort())
+      .toEqual(["ana:keep", "cai:keep"]);
+    expect(left.filter((n) => n.type !== "comment_added").map((n) => n.recipientId)).toEqual(["cai"]);
+    expect(send).not.toHaveBeenCalled();
   });
 });
 
