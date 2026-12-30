@@ -201,6 +201,15 @@ describe("email", () => {
     expect(email.html).toContain("https://app.example.com/go/org_a/p1/t1");
     expect(email.subject).toBe("<b>Ana commented on a task: A & B C");
   });
+
+  it("leaves the address out when someone has no name, so it doesn't look like phishing", () => {
+    const email = renderEmail(
+      { type: "task_assigned", orgId: "org_a", taskId: "t1", data: { actorName: "pjw@example.com" } },
+      { title: "T", projectId: "p1", projectName: "P" },
+    );
+    expect(email.subject).toBe("pjw assigned you a task: T");
+    expect(email.text + email.html).not.toContain("pjw@example.com");
+  });
 });
 
 it("keeps the person each task was assigned to before tasks could have several", async () => {
