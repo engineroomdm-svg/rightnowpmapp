@@ -12,6 +12,7 @@ import {
   PencilIcon,
   PlusIcon,
   SettingsIcon,
+  UsersIcon,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -98,6 +99,15 @@ export function ProjectSidebar({
           )}
         >
           <LayoutListIcon className="size-4 text-muted-foreground" /> All projects
+        </Link>
+
+        <Link
+          href="/team"
+          onClick={onNavigate}
+          aria-current={pathname === "/team" ? "page" : undefined}
+          className={cn(rowClass, "flex-none", pathname === "/team" && "bg-sidebar-accent font-medium")}
+        >
+          <UsersIcon className="size-4 text-muted-foreground" /> Team
         </Link>
 
         <div className="mt-5 mb-1 flex items-center justify-between pl-2">

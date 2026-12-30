@@ -1,6 +1,16 @@
 import type { NotificationType, Priority, ProjectColor, Status } from "./constants";
 
 export type Member = { id: string; name: string; imageUrl: string | null };
+/** A row on the Team page. */
+export type TeamMember = Member & { email: string; isAdmin: boolean };
+/** An invite nobody has accepted. Its link works until it expires. */
+export type UnansweredInvite = {
+  id: string;
+  email: string;
+  isAdmin: boolean;
+  sentAt: string;
+  expired: boolean;
+};
 
 export type ProjectItem = {
   id: string;
