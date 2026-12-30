@@ -3,17 +3,16 @@
 import { z } from "zod";
 import { after } from "next/server";
 import { PRIORITIES, STATUSES } from "@/lib/constants";
+import { commentBody, dueDate, taskDescription, taskTitle, userId } from "@/lib/task-input";
 import * as attachments from "@/server/services/attachments";
 import * as tasks from "@/server/services/tasks";
 import { emailLater, runAction } from "./run";
 
-const title = z.string().trim().min(1, "Give the task a title.").max(200, "Keep the title under 200 characters.");
 const subtaskTitle = z.string().trim().min(1, "Give the subtask a title.").max(200, "Keep the title under 200 characters.");
-const userId = z.string().min(1).max(100);
 
 const createSchema = z.object({
   projectId: z.uuid(),
-  title,
+  title: taskTitle,
   status: z.enum(STATUSES),
   assigneeIds: z.array(userId).max(100).optional(),
 });
@@ -21,11 +20,11 @@ const updateSchema = z.object({
   taskId: z.uuid(),
   patch: z
     .object({
-      title,
-      description: z.string().max(10_000, "Keep the description under 10,000 characters."),
+      title: taskTitle,
+      description: taskDescription,
       status: z.enum(STATUSES),
       priority: z.enum(PRIORITIES),
-      dueDate: z.iso.date("Enter a valid due date.").nullable(),
+      dueDate: dueDate.nullable(),
     })
     .partial()
     .refine((patch) => Object.values(patch).some((v) => v !== undefined), "Nothing to change."),
@@ -43,7 +42,7 @@ const subtaskIdSchema = z.object({ subtaskId: z.uuid() });
 const commentIdSchema = z.object({ commentId: z.uuid() });
 const commentSchema = z.object({
   taskId: z.uuid(),
-  body: z.string().trim().min(1, "Write a comment first.").max(5000, "Keep the comment under 5,000 characters."),
+  body: commentBody,
 });
 
 export async function createTask(input: z.input<typeof createSchema>) {
