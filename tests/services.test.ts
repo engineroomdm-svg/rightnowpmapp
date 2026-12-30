@@ -32,6 +32,7 @@ let admin = true;
 vi.mock("@/server/auth", () => ({ getOrgContext: async () => session, isOrgAdmin: async () => admin }));
 const invites = vi.hoisted(() => ({
   getOrganizationInvitation: vi.fn(),
+  getOrganizationInvitationList: vi.fn(),
   revokeOrganizationInvitation: vi.fn(),
   createOrganizationInvitation: vi.fn(),
 }));
@@ -42,7 +43,7 @@ const { groupByDue } = await import("@/lib/my-tasks");
 const tasks = await import("@/server/services/tasks");
 const notifications = await import("@/server/services/notifications");
 const attachments = await import("@/server/services/attachments");
-const { sendInvitationReminder } = await import("@/server/services/invitations");
+const { listUnansweredInvites, sendInvitationReminder } = await import("@/server/services/invitations");
 const { GET: acceptInvitation } = await import("@/app/accept-invitation/route");
 const { GET: openFile } = await import("@/app/api/attachments/[id]/route");
 const { POST: signFile } = await import("@/app/api/attachments/upload/route");
@@ -432,6 +433,37 @@ describe("invite reminders", () => {
     expect(invites.createOrganizationInvitation).not.toHaveBeenCalled();
     invites.createOrganizationInvitation.mockRejectedValueOnce(new Error("limit"));
     await expect(sendInvitationReminder(ana, "orginv_1")).rejects.toThrow("Invite new@example.com again");
+  });
+
+  it("replaces an expired invite without cancelling it", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    invites.getOrganizationInvitation.mockResolvedValue({ ...invitation, status: "expired" });
+    await sendInvitationReminder(ana, "orginv_1");
+    expect(invites.revokeOrganizationInvitation).not.toHaveBeenCalled();
+    expect(invites.createOrganizationInvitation).toHaveBeenCalledOnce();
+    invites.createOrganizationInvitation.mockRejectedValueOnce(new Error("limit"));
+    await expect(sendInvitationReminder(ana, "orginv_1")).rejects.toThrow("try again");
+  });
+
+  it("lists each unanswered address once, by its newest invite, to admins only", async () => {
+    const row = (id: string, emailAddress: string, status: string, createdAt: number) => ({
+      ...invitation, id, emailAddress, status, createdAt,
+    });
+    invites.getOrganizationInvitationList.mockResolvedValue({
+      data: [
+        row("reminded", "a@example.com", "pending", 5),
+        row("old", "A@example.com", "revoked", 1),
+        row("lapsed", "b@example.com", "expired", 2),
+        row("joined", "c@example.com", "accepted", 4),
+        row("joined-old", "c@example.com", "expired", 1),
+        row("cancelled", "d@example.com", "revoked", 3),
+      ],
+    });
+    const listed = await listUnansweredInvites(ana);
+    expect(listed.map((i) => [i.id, i.expired])).toEqual([["reminded", false], ["lapsed", true]]);
+    admin = false;
+    expect(await listUnansweredInvites(ben)).toEqual([]);
+    expect(invites.getOrganizationInvitationList).toHaveBeenCalledOnce();
   });
 
   it("sends each invited person to the right page with their ticket", () => {

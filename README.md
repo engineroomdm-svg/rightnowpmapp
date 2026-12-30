@@ -25,7 +25,7 @@ Fill in `.env.local` as you go through the next steps.
 
 Invite teammates from inside the app: open the team menu at the top of the sidebar, then **Manage** and **Members**.
 
-To remind someone who hasn't joined yet, an admin opens **Manage**, then **Pending invites**, and selects **Send reminder**. Clerk can't resend an invite, so this cancels the old one and emails a new one, valid for 30 days. The earlier link stops working, and the new one opens this app at `APP_URL`.
+The **Team** page in the sidebar lists everyone in the team. Admins also see who hasn't accepted their invite there, and **Send reminder now** emails that person again. The same reminders are under **Manage**, then **Pending invites**, except for invites that have expired. Clerk can't resend an invite, so this cancels the old one and emails a new one, valid for 30 days. The earlier link stops working, and the new one opens this app at `APP_URL`.
 
 ### 3. Database
 
