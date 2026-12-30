@@ -42,7 +42,14 @@ export type TaskItem = {
 export type MyTaskItem = TaskItem & { projectName: string; projectColor: ProjectColor };
 
 export type SubtaskItem = { id: string; title: string; completed: boolean };
-export type CommentItem = { id: string; authorId: string; body: string; createdAt: string };
+export type CommentItem = {
+  id: string;
+  authorId: string;
+  body: string;
+  createdAt: string;
+  /** Whether the person looking at it may delete it. */
+  canDelete: boolean;
+};
 export type AttachmentItem = {
   id: string;
   name: string;
