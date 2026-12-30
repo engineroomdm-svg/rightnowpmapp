@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, count, eq, inArray, isNotNull, isNull, max, ne, sql } from "drizzle-orm";
+import { and, asc, count, eq, ilike, inArray, isNotNull, isNull, lt, max, ne, or, sql } from "drizzle-orm";
 import { getDb, type Db } from "@/db";
 import { attachments, comments, notifications, projects, subtasks, taskAssignees, tasks } from "@/db/schema";
 import type { Priority, Status } from "@/lib/constants";
@@ -211,6 +211,61 @@ export async function listMyTasks(ctx: OrgContext): Promise<MyTaskItem[]> {
   }));
 }
 
+export type TaskFilters = {
+  text?: string;
+  projectId?: string;
+  /** Tasks that all of these people are assigned to. */
+  assigneeIds?: string[];
+  status?: Status[];
+  dueBefore?: string;
+  limit: number;
+};
+
+/**
+ * Tasks across the team's projects, soonest due first. Leaves out finished tasks
+ * unless a status is given, and archived projects unless one is picked.
+ */
+export async function findTasks(
+  ctx: OrgContext,
+  { text, projectId, assigneeIds = [], status, dueBefore, limit }: TaskFilters,
+): Promise<MyTaskItem[]> {
+  const db = getDb();
+  const words = text?.split(/\s+/).map((word) => `%${word.replace(/[\\%_]/g, "\\$&")}%`) ?? [];
+  const rows = await db
+    .select({ task: tasks, projectName: projects.name, projectColor: projects.color })
+    .from(tasks)
+    .innerJoin(projects, eq(projects.id, tasks.projectId))
+    .where(
+      and(
+        eq(tasks.orgId, ctx.orgId),
+        projectId ? eq(tasks.projectId, projectId) : isNull(projects.archivedAt),
+        status ? inArray(tasks.status, status) : ne(tasks.status, "done"),
+        dueBefore ? lt(tasks.dueDate, dueBefore) : undefined,
+        ...assigneeIds.map((userId) =>
+          inArray(
+            tasks.id,
+            db
+              .select({ id: taskAssignees.taskId })
+              .from(taskAssignees)
+              .where(eq(taskAssignees.userId, userId)),
+          ),
+        ),
+        ...words.map((word) =>
+          or(ilike(tasks.title, word), ilike(tasks.description, word), ilike(projects.name, word)),
+        ),
+      ),
+    )
+    // Postgres puts tasks without a due date last.
+    .orderBy(asc(tasks.dueDate), asc(tasks.createdAt))
+    .limit(limit);
+  const items = await toItems(rows.map((row) => row.task));
+  return items.map((item, i) => ({
+    ...item,
+    projectName: rows[i].projectName,
+    projectColor: rows[i].projectColor,
+  }));
+}
+
 /** Task counts per project, for the overview page. */
 export async function countTasks(ctx: OrgContext) {
   const rows = await getDb()
@@ -266,6 +321,9 @@ export async function createTask(
     projectId: string;
     title: string;
     status: Status;
+    description?: string;
+    priority?: Priority;
+    dueDate?: string;
     assigneeIds?: string[];
   },
 ): Promise<{ taskId: string; notifications: NotificationRow[] }> {
@@ -290,23 +348,35 @@ export async function updateTask(
   ctx: OrgContext,
   taskId: string,
   patch: TaskPatch,
+  assignees: { add: string[]; remove: string[] } = { add: [], remove: [] },
 ): Promise<NotificationRow[]> {
   const { projectId } = await findTask(ctx, taskId);
-  const members = patch.status ? await getMembers(ctx.orgId) : [];
+  const members = patch.status || assignees.add.length ? await getMembers(ctx.orgId) : [];
+  assertAssignable(members, assignees.add);
+  const changesFields = Object.values(patch).some((value) => value !== undefined);
 
   return getDb().transaction(async (tx) => {
     if (patch.status) await lockProject(tx, ctx, projectId);
     const before = await lockTask(tx, ctx, taskId);
     const movesColumn = patch.status !== undefined && patch.status !== before.status;
-    await tx
-      .update(tasks)
-      .set({
-        ...patch,
-        ...(movesColumn && { position: await endOfColumn(tx, projectId, patch.status!) }),
-      })
-      .where(owned(ctx, taskId));
-
-    return patch.status ? notifyStatusChange(tx, ctx, members, before, patch.status) : [];
+    if (changesFields) {
+      await tx
+        .update(tasks)
+        .set({
+          ...patch,
+          ...(movesColumn && { position: await endOfColumn(tx, projectId, patch.status!) }),
+        })
+        .where(owned(ctx, taskId));
+    }
+    if (assignees.remove.length) {
+      await tx
+        .delete(taskAssignees)
+        .where(and(eq(taskAssignees.taskId, taskId), inArray(taskAssignees.userId, assignees.remove)));
+    }
+    return [
+      ...(patch.status ? await notifyStatusChange(tx, ctx, members, before, patch.status) : []),
+      ...(await assign(tx, ctx, members, taskId, assignees.add)),
+    ];
   });
 }
 

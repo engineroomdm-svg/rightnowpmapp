@@ -123,14 +123,25 @@ Anyone in the team can attach files of up to 100 MB to a task, and open or delet
 
 Deleting a file or its task deletes the stored file too. Uploads that never finished are cleared the next time someone in the team attaches a file, once they are a day old.
 
+## Use it from Claude or ChatGPT
+
+The app has an MCP server at `/mcp` on its public address, such as `https://tasks.example.com/mcp`. A teammate adds that address as a custom connector, signs in with their own app login, and picks the team to connect. The assistant then acts as that person in that team.
+
+It can list projects and team members, find and read tasks, create and update tasks, and add comments. It can't delete anything or open files. Changes notify teammates in the same way as in the app.
+
+To turn it on, register the full address once as an MCP server in the [Clerk Dashboard](https://dashboard.clerk.com), and leave **Allow public clients to connect** on. It has to match `APP_URL` followed by `/mcp` exactly, because sign-ins are only valid for that address. Register it again after changing `APP_URL` or moving to a Clerk production instance.
+
+Clerk checks each token, and the app checks with Clerk on every call that the person is still in the team, so removing someone from the team cuts off their connection too.
+
 ## Work on the code
 
 | Command | What it does |
 | --- | --- |
-| `npm test` | Tests team isolation, files, invite reminders, notifications, emails and board order in an in-memory Postgres |
+| `npm test` | Tests team isolation, MCP tools, files, invite reminders, notifications, emails and board order in an in-memory Postgres |
 | `npm run typecheck`, `npm run lint` | Static checks |
 | `npm run db:generate` | Creates a migration after you change `src/db/schema.ts` |
 
 - `src/actions` holds the server actions. Each goes through `runAction`, which checks the session and team and validates the input.
 - `src/server/services` holds the queries. Every query is limited to the caller's `orgId`, and the foreign keys include it too.
+- `src/server/mcp` holds the MCP tools and their sign-in. They use the same services.
 - `src/components/ui` holds the shadcn/ui components.
